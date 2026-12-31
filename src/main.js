@@ -35,13 +35,14 @@ app.innerHTML = `
 
     <section class="panel">
       <div class="section-head"><div><span class="step">02</span><h2>របៀបសំឡេង</h2></div></div>
-      <div class="mode-grid">
-        <label class="mode-card selected"><input type="radio" name="voice-mode" value="ai" checked /><span class="mode-icon">✦</span><b>AI Voice</b><small>ប្រើសំឡេង AI ភាសាខ្មែរ</small></label>
-        <label class="mode-card"><input type="radio" name="voice-mode" value="clone" /><span class="mode-icon">♫</span><b>Human Voice Clone</b><small>ក្លូនសំឡេងដែលមានការអនុញ្ញាត</small></label>
+      <div class="voice-switches">
+        <label class="voice-switch"><span><b>✦ AI Voice 1</b><small>សំឡេង AI ទី១</small></span><input id="ai-voice-1" type="checkbox" checked /></label>
+        <label class="voice-switch"><span><b>✧ AI Voice 2</b><small>សំឡេង AI ទី២</small></span><input id="ai-voice-2" type="checkbox" /></label>
+        <label class="voice-switch"><span><b>♫ Human Voice Clone</b><small>សំឡេងមនុស្សពិតដែលមានការអនុញ្ញាត</small></span><input id="human-voice" type="checkbox" /></label>
       </div>
       <div id="consent-wrap" class="consent hidden">
-        <label><input id="consent" type="checkbox" /> ខ្ញុំបញ្ជាក់ថា ខ្ញុំមានការអនុញ្ញាតច្បាស់លាស់ពីម្ចាស់សំឡេង ដើម្បីក្លូន និងប្រើប្រាស់សំឡេងនេះ។</label>
-        <p>កុំបញ្ចូលសំឡេងអ្នកដទៃដោយគ្មានការយល់ព្រម។</p>
+        <label><input id="consent" type="checkbox" /> ខ្ញុំបញ្ជាក់ថាមានការអនុញ្ញាតច្បាស់លាស់ពីម្ចាស់សំឡេង ដើម្បីក្លូន និងប្រើប្រាស់សំឡេងនេះ។</label>
+        <p>កុំប្រើសំឡេងអ្នកដទៃដោយគ្មានការយល់ព្រម។</p>
       </div>
       <div class="field-row">
         <label for="voice">ប្រភេទសំឡេងខ្មែរ</label>
@@ -72,7 +73,9 @@ const videoInput = document.querySelector("#video");
 const startButton = document.querySelector("#start");
 const fileLabel = document.querySelector("#file-label");
 const fileMeta = document.querySelector("#file-meta");
-const modeInputs = [...document.querySelectorAll('input[name="voice-mode"]')];
+const aiVoice1 = document.querySelector("#ai-voice-1");
+const aiVoice2 = document.querySelector("#ai-voice-2");
+const humanVoice = document.querySelector("#human-voice");
 const consentWrap = document.querySelector("#consent-wrap");
 const consentInput = document.querySelector("#consent");
 const errorBox = document.querySelector("#error");
@@ -84,11 +87,11 @@ const resultMessage = document.querySelector("#result-message");
 
 let selectedFile = null;
 
-function currentMode() {
-  return modeInputs.find((input) => input.checked)?.value || "ai";
-}
+function humanEnabled() { return humanVoice.checked; }
+function anyVoiceEnabled() { return aiVoice1.checked || aiVoice2.checked || humanVoice.checked; }
 function updateReady() {
-  startButton.disabled = !selectedFile || (currentMode() === "clone" && !consentInput.checked);
+  consentWrap.classList.toggle("hidden", !humanEnabled());
+  startButton.disabled = !selectedFile || !anyVoiceEnabled() || (humanEnabled() && !consentInput.checked);
 }
 function showError(message) {
   errorBox.textContent = message;
@@ -112,12 +115,7 @@ videoInput.addEventListener("change", () => {
   }
   updateReady();
 });
-modeInputs.forEach((input) => input.addEventListener("change", () => {
-  document.querySelectorAll(".mode-card").forEach((card) => card.classList.remove("selected"));
-  input.closest(".mode-card").classList.add("selected");
-  consentWrap.classList.toggle("hidden", currentMode() !== "clone");
-  updateReady();
-}));
+[aiVoice1, aiVoice2, humanVoice].forEach((input) => input.addEventListener("change", updateReady));
 consentInput.addEventListener("change", updateReady);
 
 startButton.addEventListener("click", () => {
@@ -128,7 +126,11 @@ startButton.addEventListener("click", () => {
     document.querySelector("#backend").focus();
     return;
   }
-  if (currentMode() === "clone" && !consentInput.checked) {
+  if (!anyVoiceEnabled()) {
+    showError("សូមបើកសំឡេងយ៉ាងហោចណាស់មួយ។");
+    return;
+  }
+  if (humanEnabled() && !consentInput.checked) {
     showError("សូមបញ្ជាក់ការអនុញ្ញាតពីម្ចាស់សំឡេងជាមុន។");
     return;
   }
@@ -142,7 +144,10 @@ startButton.addEventListener("click", () => {
   data.append("video", selectedFile);
   data.append("sourceLanguage", document.querySelector("#source").value);
   data.append("targetLanguage", "km");
-  data.append("voiceMode", currentMode());
+  data.append("voiceMode", humanEnabled() ? "clone" : "ai");
+  data.append("useAiVoice1", aiVoice1.checked ? "true" : "false");
+  data.append("useAiVoice2", aiVoice2.checked ? "true" : "false");
+  data.append("useHumanVoice", humanVoice.checked ? "true" : "false");
   data.append("voiceType", document.querySelector("#voice").value);
   data.append("voiceConsent", consentInput.checked ? "true" : "false");
   data.append("translateOnScreenText", document.querySelector("#ocr").checked ? "true" : "false");
