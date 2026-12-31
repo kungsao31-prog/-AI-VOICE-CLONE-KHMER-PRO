@@ -27,6 +27,7 @@ app.innerHTML = `
       <div id="video-preview-wrap" class="video-preview-wrap hidden">
         <video id="video-preview" controls playsinline preload="metadata"></video>
         <div class="preview-caption"><span>វីដេអូដើមដែលបានជ្រើសរើស</span><button id="clear-video" type="button">ដកចេញ</button></div>
+        <a id="download-original" class="download-link" href="#" download>ទាញយកវីដេអូដើម ↓</a>
       </div>
       <div class="field-row">
         <label for="source">ភាសាដើម</label>
@@ -80,6 +81,7 @@ const fileMeta = document.querySelector("#file-meta");
 const previewWrap = document.querySelector("#video-preview-wrap");
 const videoPreview = document.querySelector("#video-preview");
 const clearVideoButton = document.querySelector("#clear-video");
+const downloadOriginal = document.querySelector("#download-original");
 let previewUrl = null;
 const aiVoice1 = document.querySelector("#ai-voice-1");
 const aiVoice2 = document.querySelector("#ai-voice-2");
@@ -119,16 +121,24 @@ function clearSelectedVideo() {
   videoPreview.removeAttribute("src");
   videoPreview.load();
   previewWrap.classList.add("hidden");
+  downloadOriginal.removeAttribute("href");
+  downloadOriginal.removeAttribute("download");
   if (previewUrl) URL.revokeObjectURL(previewUrl);
   previewUrl = null;
   fileLabel.textContent = "ចុចទីនេះដើម្បីជ្រើសរើសវីដេអូ";
   fileMeta.textContent = "ឯកសារវីដេអូពីទូរស័ព្ទរបស់អ្នក";
   updateReady();
 }
+function isSupportedVideoFile(file) {
+  return file.type.startsWith("video/") || /\\.(mp4|m4v|mov|mkv|webm|3gp)$/i.test(file.name || "");
+}
+function showPreviewMessage(message) {
+  if (selectedFile) fileMeta.textContent = (selectedFile.size / 1048576).toFixed(1) + " MB · " + message;
+}
 videoInput.addEventListener("change", () => {
   const file = videoInput.files?.[0] || null;
   if (!file) { clearSelectedVideo(); return; }
-  if (!file.type.startsWith("video/")) {
+  if (!isSupportedVideoFile(file)) {
     clearSelectedVideo();
     showError("សូមជ្រើសរើសឯកសារវីដេអូ MP4, MOV ឬ MKV។");
     return;
@@ -136,16 +146,23 @@ videoInput.addEventListener("change", () => {
   selectedFile = file;
   if (previewUrl) URL.revokeObjectURL(previewUrl);
   previewUrl = URL.createObjectURL(file);
+  downloadOriginal.href = previewUrl;
+  downloadOriginal.download = file.name || "original-video";
+  videoPreview.pause();
   videoPreview.src = previewUrl;
+  videoPreview.load();
   previewWrap.classList.remove("hidden");
-  fileLabel.textContent = selectedFile.name;
-  fileMeta.textContent = (selectedFile.size / (1024 * 1024)).toFixed(1) + " MB · អាចចាក់មើលមុនពេលដំណើរការ";
+  fileLabel.textContent = selectedFile.name || "វីដេអូដែលបានជ្រើសរើស";
+  showPreviewMessage("កំពុងរៀបចំសម្រាប់ចាក់មើល…");
   errorBox.classList.add("hidden");
   updateReady();
 });
 clearVideoButton.addEventListener("click", clearSelectedVideo);
+videoPreview.addEventListener("loadedmetadata", () => {
+  if (selectedFile) showPreviewMessage("បានបើកវីដេអូ · ចុច Play ដើម្បីចាក់មើល");
+});
 videoPreview.addEventListener("error", () => {
-  fileMeta.textContent = (selectedFile.size / (1024 * 1024)).toFixed(1) + " MB · ទម្រង់នេះមិនអាចបង្ហាញ Preview នៅលើ Browser នេះបានទេ";
+  if (selectedFile) showPreviewMessage("មិនគាំទ្រកូដិកនេះទេ។ សាក MP4 (H.264 + AAC)។");
 });
 [aiVoice1, aiVoice2, humanVoice].forEach((input) => input.addEventListener("change", updateReady));
 consentInput.addEventListener("change", updateReady);
