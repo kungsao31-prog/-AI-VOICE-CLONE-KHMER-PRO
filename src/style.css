@@ -39,3 +39,5 @@ footer{text-align:center;color:#5e7690;font-size:9px;letter-spacing:1px;padding:
 .video-preview-wrap video{display:block;width:100%;max-height:420px;aspect-ratio:16/9;object-fit:contain;background:#02070d;border-radius:9px}
 .preview-caption{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:9px;color:#9bb0c7;font-size:10px}
 .preview-caption button{border:1px solid #526b84;border-radius:8px;padding:6px 10px;background:#14263a;color:#eaf4ff;font-size:10px;cursor:pointer}
+
+.download-link{display:flex;align-items:center;justify-content:center;margin-top:10px;padding:11px 14px;border:1px solid #3b8e91;border-radius:10px;background:#10313a;color:#72eee2;text-decoration:none;font-size:12px;font-weight:700}
