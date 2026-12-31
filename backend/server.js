@@ -24,7 +24,11 @@ const videoUpload = multer({
     filename: (_req, file, cb) => cb(null, crypto.randomUUID() + path.extname(file.originalname || "").toLowerCase().slice(0, 10))
   }),
   limits: { fileSize: MAX_VIDEO_MB * 1024 * 1024, files: 1 },
-  fileFilter: (_req, file, cb) => file.mimetype?.startsWith("video/") ? cb(null, true) : cb(new Error("សូមជ្រើសរើសឯកសារវីដេអូ។"))
+  fileFilter: (_req, file, cb) => {
+    const ext = path.extname(file.originalname || "").toLowerCase();
+    const allowed = file.mimetype?.startsWith("video/") || [".mp4", ".m4v", ".mov", ".mkv", ".webm", ".3gp"].includes(ext);
+    cb(allowed ? null : new Error("សូមជ្រើសរើសឯកសារវីដេអូ។"), allowed);
+  }
 });
 const audioUpload = multer({
   storage: multer.memoryStorage(),
