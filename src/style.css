@@ -22,3 +22,15 @@ button,input,select{font:inherit}
 .error{margin-top:12px;padding:11px;border-radius:9px;background:#3a1d29;border:1px solid #8a3b50;color:#ffc3ce;font-size:11px;line-height:1.6}.hidden{display:none!important}
 footer{text-align:center;color:#5e7690;font-size:9px;letter-spacing:1px;padding:15px 0}footer span{color:#4bd6cf;margin:0 5px}
 @media(max-width:420px){.panel{padding:15px}.status{font-size:8px}.mode-card{padding:11px}.mode-card b{font-size:11px}}
+
+
+.voice-switches{display:grid;gap:9px}
+.voice-switch{display:flex;align-items:center;justify-content:space-between;gap:14px;padding:13px 14px;border:1px solid #29415b;border-radius:12px;background:#0a1726;cursor:pointer}
+.voice-switch:has(input:checked){border-color:#45cfc9;background:#10303a}
+.voice-switch span{display:flex;flex-direction:column;gap:4px}
+.voice-switch b{font-size:12px}
+.voice-switch small{font-size:10px;color:#829bb5}
+.voice-switch input{appearance:none;width:42px;height:24px;border-radius:20px;background:#34465a;position:relative;flex:0 0 auto;cursor:pointer;transition:background .2s}
+.voice-switch input:before{content:"";position:absolute;width:18px;height:18px;left:3px;top:3px;border-radius:50%;background:#d8e5f1;transition:transform .2s}
+.voice-switch input:checked{background:#39cfc4}
+.voice-switch input:checked:before{transform:translateX(18px);background:#06202a}
