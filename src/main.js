@@ -24,6 +24,10 @@ app.innerHTML = `
         <small id="file-meta">ឯកសារវីដេអូពីទូរស័ព្ទរបស់អ្នក</small>
         <input id="video" type="file" accept="video/mp4,video/quicktime,video/x-matroska,video/*" />
       </label>
+      <div id="video-preview-wrap" class="video-preview-wrap hidden">
+        <video id="video-preview" controls playsinline preload="metadata"></video>
+        <div class="preview-caption"><span>វីដេអូដើមដែលបានជ្រើសរើស</span><button id="clear-video" type="button">ដកចេញ</button></div>
+      </div>
       <div class="field-row">
         <label for="source">ភាសាដើម</label>
         <select id="source"><option value="auto">រកឃើញស្វ័យប្រវត្តិ</option><option value="zh">ចិន</option><option value="en">អង់គ្លេស</option><option value="th">ថៃ</option><option value="vi">វៀតណាម</option><option value="ja">ជប៉ុន</option><option value="ko">កូរ៉េ</option><option value="other">ផ្សេងៗ</option></select>
@@ -73,6 +77,10 @@ const videoInput = document.querySelector("#video");
 const startButton = document.querySelector("#start");
 const fileLabel = document.querySelector("#file-label");
 const fileMeta = document.querySelector("#file-meta");
+const previewWrap = document.querySelector("#video-preview-wrap");
+const videoPreview = document.querySelector("#video-preview");
+const clearVideoButton = document.querySelector("#clear-video");
+let previewUrl = null;
 const aiVoice1 = document.querySelector("#ai-voice-1");
 const aiVoice2 = document.querySelector("#ai-voice-2");
 const humanVoice = document.querySelector("#human-voice");
@@ -104,16 +112,40 @@ function setProgress(percent, label) {
   progressLabel.textContent = label;
 }
 
-videoInput.addEventListener("change", () => {
-  selectedFile = videoInput.files?.[0] || null;
-  if (selectedFile) {
-    fileLabel.textContent = selectedFile.name;
-    fileMeta.textContent = (selectedFile.size / (1024 * 1024)).toFixed(1) + " MB";
-  } else {
-    fileLabel.textContent = "ចុចទីនេះដើម្បីជ្រើសរើសវីដេអូ";
-    fileMeta.textContent = "ឯកសារវីដេអូពីទូរស័ព្ទរបស់អ្នក";
-  }
+function clearSelectedVideo() {
+  selectedFile = null;
+  videoInput.value = "";
+  videoPreview.pause();
+  videoPreview.removeAttribute("src");
+  videoPreview.load();
+  previewWrap.classList.add("hidden");
+  if (previewUrl) URL.revokeObjectURL(previewUrl);
+  previewUrl = null;
+  fileLabel.textContent = "ចុចទីនេះដើម្បីជ្រើសរើសវីដេអូ";
+  fileMeta.textContent = "ឯកសារវីដេអូពីទូរស័ព្ទរបស់អ្នក";
   updateReady();
+}
+videoInput.addEventListener("change", () => {
+  const file = videoInput.files?.[0] || null;
+  if (!file) { clearSelectedVideo(); return; }
+  if (!file.type.startsWith("video/")) {
+    clearSelectedVideo();
+    showError("សូមជ្រើសរើសឯកសារវីដេអូ MP4, MOV ឬ MKV។");
+    return;
+  }
+  selectedFile = file;
+  if (previewUrl) URL.revokeObjectURL(previewUrl);
+  previewUrl = URL.createObjectURL(file);
+  videoPreview.src = previewUrl;
+  previewWrap.classList.remove("hidden");
+  fileLabel.textContent = selectedFile.name;
+  fileMeta.textContent = (selectedFile.size / (1024 * 1024)).toFixed(1) + " MB · អាចចាក់មើលមុនពេលដំណើរការ";
+  errorBox.classList.add("hidden");
+  updateReady();
+});
+clearVideoButton.addEventListener("click", clearSelectedVideo);
+videoPreview.addEventListener("error", () => {
+  fileMeta.textContent = (selectedFile.size / (1024 * 1024)).toFixed(1) + " MB · ទម្រង់នេះមិនអាចបង្ហាញ Preview នៅលើ Browser នេះបានទេ";
 });
 [aiVoice1, aiVoice2, humanVoice].forEach((input) => input.addEventListener("change", updateReady));
 consentInput.addEventListener("change", updateReady);
