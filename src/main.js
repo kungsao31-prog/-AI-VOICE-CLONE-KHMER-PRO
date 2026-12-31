@@ -1,0 +1,179 @@
+import "./style.css";
+
+const app = document.querySelector("#app");
+
+app.innerHTML = `
+  <main class="shell">
+    <header class="topbar">
+      <div class="brand-mark">AK</div>
+      <div><div class="brand">AI VOICE CLONE</div><div class="brand-sub">KHMER PRO</div></div>
+      <span class="status"><i></i> NEW PROJECT</span>
+    </header>
+
+    <section class="hero">
+      <p class="eyebrow">KHMER VIDEO STUDIO</p>
+      <h1>បម្លែងវីដេអូ<br><span>ជាសំឡេងខ្មែរ</span></h1>
+      <p class="intro">បង្កើតសំឡេងខ្មែរសម្រាប់វីដេអូរបស់អ្នក។ ការក្លូនសំឡេងមនុស្ស ត្រូវមានការអនុញ្ញាតពីម្ចាស់សំឡេងជាមុន។</p>
+    </section>
+
+    <section class="panel">
+      <div class="section-head"><div><span class="step">01</span><h2>ជ្រើសរើសវីដេអូ</h2></div><span class="muted">MP4 · MOV · MKV</span></div>
+      <label class="dropzone" for="video">
+        <span class="upload-icon">↑</span>
+        <strong id="file-label">ចុចទីនេះដើម្បីជ្រើសរើសវីដេអូ</strong>
+        <small id="file-meta">ឯកសារវីដេអូពីទូរស័ព្ទរបស់អ្នក</small>
+        <input id="video" type="file" accept="video/mp4,video/quicktime,video/x-matroska,video/*" />
+      </label>
+      <div class="field-row">
+        <label for="source">ភាសាដើម</label>
+        <select id="source"><option value="auto">រកឃើញស្វ័យប្រវត្តិ</option><option value="zh">ចិន</option><option value="en">អង់គ្លេស</option><option value="th">ថៃ</option><option value="vi">វៀតណាម</option><option value="ja">ជប៉ុន</option><option value="ko">កូរ៉េ</option><option value="other">ផ្សេងៗ</option></select>
+      </div>
+      <div class="field-row">
+        <label>ភាសាលទ្ធផល</label><div class="fixed-value">ខ្មែរ · Khmer</div>
+      </div>
+    </section>
+
+    <section class="panel">
+      <div class="section-head"><div><span class="step">02</span><h2>របៀបសំឡេង</h2></div></div>
+      <div class="mode-grid">
+        <label class="mode-card selected"><input type="radio" name="voice-mode" value="ai" checked /><span class="mode-icon">✦</span><b>AI Voice</b><small>ប្រើសំឡេង AI ភាសាខ្មែរ</small></label>
+        <label class="mode-card"><input type="radio" name="voice-mode" value="clone" /><span class="mode-icon">♫</span><b>Human Voice Clone</b><small>ក្លូនសំឡេងដែលមានការអនុញ្ញាត</small></label>
+      </div>
+      <div id="consent-wrap" class="consent hidden">
+        <label><input id="consent" type="checkbox" /> ខ្ញុំបញ្ជាក់ថា ខ្ញុំមានការអនុញ្ញាតច្បាស់លាស់ពីម្ចាស់សំឡេង ដើម្បីក្លូន និងប្រើប្រាស់សំឡេងនេះ។</label>
+        <p>កុំបញ្ចូលសំឡេងអ្នកដទៃដោយគ្មានការយល់ព្រម។</p>
+      </div>
+      <div class="field-row">
+        <label for="voice">ប្រភេទសំឡេងខ្មែរ</label>
+        <select id="voice"><option value="female">ស្រី</option><option value="male">ប្រុស</option></select>
+      </div>
+      <label class="toggle-row"><span><b>បកប្រែអក្សរលើវីដេអូ</b><small>មុខងារ OCR នឹងត្រូវភ្ជាប់នៅ Backend</small></span><input id="ocr" type="checkbox" checked /></label>
+      <label class="toggle-row"><span><b>ជំនួសសំឡេងដើម</b><small>ប្រើសំឡេងខ្មែរជំនួសសំឡេងដើម</small></span><input id="replace-audio" type="checkbox" checked /></label>
+    </section>
+
+    <section class="panel">
+      <div class="section-head"><div><span class="step">03</span><h2>ដំណើរការ</h2></div></div>
+      <label class="field-label" for="backend">Backend URL</label>
+      <input id="backend" class="text-input" type="url" placeholder="https://your-new-backend.onrender.com" />
+      <p class="hint">បញ្ចូល URL Backend ថ្មីរបស់កម្មវិធីនេះ។ កុំប្រើ URL របស់កម្មវិធីចាស់។</p>
+      <button id="start" class="primary" disabled>ចាប់ផ្តើមដំណើរការ <span>→</span></button>
+      <div id="progress-wrap" class="progress-wrap hidden">
+        <div class="progress-line"><b id="progress-label">កំពុងផ្ញើវីដេអូ…</b><strong id="progress-percent">0%</strong></div>
+        <div class="progress-track"><div id="progress-bar"></div></div>
+        <p id="result-message" class="hint">សូមកុំបិទកម្មវិធីក្នុងពេលផ្ញើឯកសារ។</p>
+      </div>
+      <div id="error" class="error hidden" role="alert"></div>
+    </section>
+    <footer>AI VOICE CLONE KHMER PRO <span>•</span> Independent project</footer>
+  </main>
+`;
+
+const videoInput = document.querySelector("#video");
+const startButton = document.querySelector("#start");
+const fileLabel = document.querySelector("#file-label");
+const fileMeta = document.querySelector("#file-meta");
+const modeInputs = [...document.querySelectorAll('input[name="voice-mode"]')];
+const consentWrap = document.querySelector("#consent-wrap");
+const consentInput = document.querySelector("#consent");
+const errorBox = document.querySelector("#error");
+const progressWrap = document.querySelector("#progress-wrap");
+const progressBar = document.querySelector("#progress-bar");
+const progressPercent = document.querySelector("#progress-percent");
+const progressLabel = document.querySelector("#progress-label");
+const resultMessage = document.querySelector("#result-message");
+
+let selectedFile = null;
+
+function currentMode() {
+  return modeInputs.find((input) => input.checked)?.value || "ai";
+}
+function updateReady() {
+  startButton.disabled = !selectedFile || (currentMode() === "clone" && !consentInput.checked);
+}
+function showError(message) {
+  errorBox.textContent = message;
+  errorBox.classList.remove("hidden");
+}
+function setProgress(percent, label) {
+  const safe = Math.max(0, Math.min(100, Math.round(percent)));
+  progressBar.style.width = safe + "%";
+  progressPercent.textContent = safe + "%";
+  progressLabel.textContent = label;
+}
+
+videoInput.addEventListener("change", () => {
+  selectedFile = videoInput.files?.[0] || null;
+  if (selectedFile) {
+    fileLabel.textContent = selectedFile.name;
+    fileMeta.textContent = (selectedFile.size / (1024 * 1024)).toFixed(1) + " MB";
+  } else {
+    fileLabel.textContent = "ចុចទីនេះដើម្បីជ្រើសរើសវីដេអូ";
+    fileMeta.textContent = "ឯកសារវីដេអូពីទូរស័ព្ទរបស់អ្នក";
+  }
+  updateReady();
+});
+modeInputs.forEach((input) => input.addEventListener("change", () => {
+  document.querySelectorAll(".mode-card").forEach((card) => card.classList.remove("selected"));
+  input.closest(".mode-card").classList.add("selected");
+  consentWrap.classList.toggle("hidden", currentMode() !== "clone");
+  updateReady();
+}));
+consentInput.addEventListener("change", updateReady);
+
+startButton.addEventListener("click", () => {
+  if (!selectedFile) return;
+  const backend = document.querySelector("#backend").value.trim().replace(/\/$/, "");
+  if (!backend) {
+    showError("សូមបញ្ចូល Backend URL ជាមុនសិន។");
+    document.querySelector("#backend").focus();
+    return;
+  }
+  if (currentMode() === "clone" && !consentInput.checked) {
+    showError("សូមបញ្ជាក់ការអនុញ្ញាតពីម្ចាស់សំឡេងជាមុន។");
+    return;
+  }
+  errorBox.classList.add("hidden");
+  progressWrap.classList.remove("hidden");
+  startButton.disabled = true;
+  setProgress(0, "កំពុងផ្ញើវីដេអូ…");
+  resultMessage.textContent = "កំពុងភ្ជាប់ទៅ Backend ថ្មី…";
+
+  const data = new FormData();
+  data.append("video", selectedFile);
+  data.append("sourceLanguage", document.querySelector("#source").value);
+  data.append("targetLanguage", "km");
+  data.append("voiceMode", currentMode());
+  data.append("voiceType", document.querySelector("#voice").value);
+  data.append("voiceConsent", consentInput.checked ? "true" : "false");
+  data.append("translateOnScreenText", document.querySelector("#ocr").checked ? "true" : "false");
+  data.append("replaceOriginalAudio", document.querySelector("#replace-audio").checked ? "true" : "false");
+
+  const xhr = new XMLHttpRequest();
+  xhr.open("POST", backend + "/api/jobs");
+  xhr.upload.onprogress = (event) => {
+    if (event.lengthComputable) {
+      const percent = (event.loaded / event.total) * 90;
+      setProgress(percent, "កំពុងផ្ញើវីដេអូ…");
+      resultMessage.textContent = "បានផ្ញើ " + (event.loaded / 1048576).toFixed(1) + " MB";
+    }
+  };
+  xhr.onload = () => {
+    startButton.disabled = false;
+    let response = {};
+    try { response = JSON.parse(xhr.responseText || "{}"); } catch {}
+    if (xhr.status >= 200 && xhr.status < 300) {
+      setProgress(100, "បានផ្ញើឯកសាររួចរាល់");
+      resultMessage.textContent = response.message || "Backend បានទទួលឯកសារ។ ការដំណើរការវីដេអូពេញលេញត្រូវការការភ្ជាប់ worker និង AI services។";
+    } else {
+      showError(response.error || response.message || "Backend មិនអាចទទួលឯកសារបានទេ (" + xhr.status + ").");
+    }
+  };
+  xhr.onerror = () => {
+    startButton.disabled = false;
+    showError("មិនអាចភ្ជាប់ Backend បានទេ។ សូមពិនិត្យ URL និងស្ថានភាព Server។");
+  };
+  xhr.onabort = () => { startButton.disabled = false; showError("ការផ្ញើឯកសារត្រូវបានបោះបង់។"); };
+  xhr.send(data);
+});
+
+updateReady();
