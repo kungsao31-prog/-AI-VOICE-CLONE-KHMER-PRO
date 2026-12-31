@@ -1,0 +1,15 @@
+services:
+  - type: web
+    name: ai-voice-clone-khmer-pro-api
+    runtime: node
+    plan: free
+    region: singapore
+    rootDir: backend
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: MAX_VIDEO_MB
+        value: "500"
