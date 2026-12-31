@@ -1,0 +1,9 @@
+node_modules/
+dist/
+android/
+.env
+.env.*
+!.env.example
+backend/uploads/
+backend/outputs/
+.DS_Store
