@@ -4,6 +4,8 @@ import multer from "multer";
 import path from "node:path";
 import fs from "node:fs";
 import crypto from "node:crypto";
+import { spawn } from "node:child_process";
+import ffmpegPath from "ffmpeg-static";
 
 const app = express();
 const PORT = Number(process.env.PORT || 10000);
@@ -30,6 +32,14 @@ const audioUpload = multer({
   fileFilter: (_req, file, cb) => /^audio\//.test(file.mimetype) ? cb(null, true) : cb(new Error("សូមជ្រើសរើសឯកសារសំឡេង MP3, WAV ឬ M4A។"))
 });
 const jobs = new Map();
+const ffmpegAvailable = Boolean(ffmpegPath && fs.existsSync(ffmpegPath));
+
+app.get("/", (_req, res) => res.json({
+  ok: true,
+  app: "AI-VOICE-CLONE-KHMER-PRO",
+  message: "Backend is running. Use /health for diagnostics.",
+  health: "/health"
+}));
 
 app.get("/health", (_req, res) => res.json({
   ok: true,
@@ -116,6 +126,39 @@ app.post("/api/speech", async (req, res) => {
     console.error("Speech generation error:",e);
     res.status(500).json({ ok:false, error:"មានបញ្ហាក្នុងការបង្កើតសំឡេង។" });
   }
+});
+
+
+app.post("/api/media/probe", (req, res) => {
+  videoUpload.single("video")(req, res, error => {
+    if (error) {
+      const tooLarge = error instanceof multer.MulterError && error.code === "LIMIT_FILE_SIZE";
+      return res.status(tooLarge ? 413 : 400).json({ ok:false, error:tooLarge ? `វីដេអូធំពេក។ ទំហំអតិបរមា ${MAX_VIDEO_MB} MB។` : error.message || "មិនអាចទទួលឯកសារបានទេ។" });
+    }
+    if (!req.file) return res.status(400).json({ ok:false, error:"សូមភ្ជាប់ឯកសារវីដេអូ។" });
+    if (!ffmpegAvailable) {
+      fs.unlink(req.file.path, () => {});
+      return res.status(503).json({ ok:false, error:"FFmpeg មិនទាន់អាចប្រើបាននៅលើ Server នេះទេ។" });
+    }
+    const child = spawn(ffmpegPath, ["-hide_banner", "-i", req.file.path, "-map", "0:v:0", "-frames:v", "1", "-f", "null", "-"], { stdio:["ignore","ignore","pipe"] });
+    let stderr = "";
+    const timeout = setTimeout(() => child.kill("SIGKILL"), 30000);
+    child.stderr.on("data", chunk => { stderr = (stderr + chunk.toString()).slice(-20000); });
+    child.on("error", err => {
+      clearTimeout(timeout);
+      fs.unlink(req.file.path, () => {});
+      res.status(500).json({ ok:false, error:"មិនអាចចាប់ផ្តើម FFmpeg បានទេ។", detail:err.message });
+    });
+    child.on("close", code => {
+      clearTimeout(timeout);
+      fs.unlink(req.file.path, () => {});
+      const duration = stderr.match(/Duration:\\s*(\\d{2}:\\d{2}:\\d{2}\\.\\d+)/)?.[1] || null;
+      const videoStream = stderr.match(/Stream #\\d+:\\d+[^\\n]*Video:([^,\\n]+)[^\\n]*?(\\d{2,5}x\\d{2,5})/);
+      const audioStream = /Stream #\\d+:\\d+[^\\n]*Audio:/.test(stderr);
+      if (!duration && !videoStream) return res.status(422).json({ ok:false, error:"FFmpeg មិនអាចអានវីដេអូនេះបានទេ។", detail:stderr.slice(-2500) });
+      res.json({ ok:true, inspected:true, duration, videoCodec:videoStream?.[1]?.trim() || null, resolution:videoStream?.[2] || null, hasAudio:audioStream, ffmpegExitCode:code });
+    });
+  });
 });
 
 app.post("/api/jobs", (req, res) => {
