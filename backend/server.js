@@ -48,8 +48,9 @@ app.get("/health", (_req, res) => res.json({
   uploadLimitMB: MAX_VIDEO_MB,
   geminiConfigured: Boolean(process.env.GEMINI_API_KEY),
   elevenLabsConfigured: Boolean(process.env.ELEVENLABS_API_KEY),
+  ffmpegConfigured: ffmpegAvailable,
   processingReady: false,
-  note: "Provider adapters are available; full FFmpeg/OCR video rendering is not yet enabled."
+  note: "FFmpeg is bundled for media inspection; automated transcription, OCR replacement, dubbing and MP4 rendering are not yet enabled."
 }));
 
 app.post("/api/translate", async (req, res) => {
