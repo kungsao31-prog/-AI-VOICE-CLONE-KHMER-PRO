@@ -254,6 +254,10 @@ async function processVideoJob(jobId, inputVideoPath) {
     const sourceDuration = durationMatch
       ? (Number(durationMatch[1]) * 3600 + Number(durationMatch[2]) * 60 + Number(durationMatch[3])).toFixed(3)
       : null;
+    const sourceHasAudio = /Audio:/i.test(sourceProbe);
+    if (!sourceHasAudio && !job.replaceOriginalAudio) {
+      job.message = "វីដេអូនេះគ្មានសំឡេងដើម ដូច្នេះនឹងដាក់សំឡេងខ្មែរថ្មីជំនួស។";
+    }
 
     // 2. ស្ដាប់ និងបកប្រែជាភាសាខ្មែរដោយ Gemini
     job.status = "translating";
@@ -298,10 +302,14 @@ async function processVideoJob(jobId, inputVideoPath) {
         "-y", "-hide_banner",
         "-i", inputVideoPath,
         "-i", dubbedAudioPath,
-        "-filter_complex",
-        "[0:a]volume=0.25[a0];[1:a]apad,volume=1.0[a1];[a0][a1]amix=inputs=2:duration=first:dropout_transition=2[aout]",
-        "-map", "0:v:0",
-        "-map", "[aout]",
+        ...(sourceHasAudio
+          ? [
+              "-filter_complex",
+              "[0:a]volume=0.25[a0];[1:a]apad,volume=1.0[a1];[a0][a1]amix=inputs=2:duration=first:dropout_transition=2[aout]",
+              "-map", "0:v:0",
+              "-map", "[aout]",
+            ]
+          : ["-map", "0:v:0", "-map", "1:a:0"]),
         "-c:v", "copy",
         "-c:a", "aac",
         "-b:a", "128k",
@@ -312,6 +320,10 @@ async function processVideoJob(jobId, inputVideoPath) {
       await runFfmpeg(renderArgs, 10 * 60 * 1000);
     }
 
+    const renderedFile = await fs.promises.stat(outputVideoPath).catch(() => null);
+    if (!renderedFile || renderedFile.size < 1024) {
+      throw new Error("ការផលិត MP4 មិនបានបង្កើតឯកសារលទ្ធផលត្រឹមត្រូវទេ។ សូមពិនិត្យ FFmpeg Logs។");
+    }
     job.status = "completed";
     job.progress = 100;
     job.outputPath = outputVideoPath;
