@@ -154,13 +154,29 @@ async function transcribeAndTranslateAudioToKhmer(audioPath, sourceLanguage = "a
   return translatedText;
 }
 
-async function synthesizeKhmerSpeech(text, voiceId) {
+async function synthesizeKhmerSpeech(text, voiceId, voiceType = "female") {
   if (!process.env.ELEVENLABS_API_KEY) {
     throw new Error("សូមកំណត់ ELEVENLABS_API_KEY នៅ Render ជាមុនសិន។");
   }
-  const targetVoiceId = String(voiceId || DEFAULT_VOICE_ID || "").trim();
+  let targetVoiceId = String(voiceId || DEFAULT_VOICE_ID || "").trim();
+
+  // If no default voice ID is configured, choose an available voice from this ElevenLabs account.
   if (!targetVoiceId) {
-    throw new Error("សូមផ្តល់ voiceId ឬកំណត់ ELEVENLABS_DEFAULT_VOICE_ID នៅ Render។");
+    const voicesResponse = await fetch("https://api.elevenlabs.io/v1/voices", {
+      headers: { "xi-api-key": process.env.ELEVENLABS_API_KEY },
+    });
+    const voicesData = await voicesResponse.json().catch(() => ({}));
+    if (!voicesResponse.ok) {
+      throw new Error(voicesData.detail?.message || "មិនអាចទាញយកបញ្ជីសំឡេងពី ElevenLabs បានទេ។");
+    }
+    const voices = Array.isArray(voicesData.voices) ? voicesData.voices : [];
+    const wantedGender = voiceType === "male" ? "male" : "female";
+    const matching = voices.find((voice) => String(voice.labels?.gender || "").toLowerCase() === wantedGender);
+    const chosen = matching || voices[0];
+    targetVoiceId = String(chosen?.voice_id || "").trim();
+    if (!targetVoiceId) {
+      throw new Error("គណនី ElevenLabs មិនទាន់មានសំឡេងដែលអាចប្រើបានទេ។ សូមបន្ថែមសំឡេងមួយក្នុងគណនី ElevenLabs។");
+    }
   }
 
   const trimmedText = text.slice(0, 4500);
@@ -231,7 +247,7 @@ async function processVideoJob(jobId, inputVideoPath) {
     job.status = "generating_speech";
     job.progress = 70;
     job.message = "កំពុងបង្កើតសំឡេងខ្មែរ...";
-    const audioBuffer = await synthesizeKhmerSpeech(translatedText, job.voiceId);
+    const audioBuffer = await synthesizeKhmerSpeech(translatedText, job.voiceId, job.voiceType);
     await fs.promises.writeFile(dubbedAudioPath, audioBuffer);
 
     // 4. បញ្ចូលសំឡេងខ្មែរត្រឡប់ចូលវីដេអូ MP4
