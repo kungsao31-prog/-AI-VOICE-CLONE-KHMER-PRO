@@ -149,3 +149,16 @@ body{background:radial-gradient(ellipse at 12% 8%,#164c5b88 0,transparent 34%),r
 .video-preview-wrap{border-radius:17px;border-color:#3a627a;background:#071827}
 footer{padding:22px 0 30px;color:#89a6bf}
 @media(max-width:420px){.shell{width:calc(100% - 18px)}.topbar{padding:11px 9px 17px;border-radius:17px}.brand-mark{width:53px;height:53px;flex-basis:53px}.hero{padding:25px 5px 16px}.panel{padding:15px;border-radius:19px}.section-head h2{font-size:14px}.voice-switch{min-height:64px}}
+
+
+/* Multi-video queue */
+.batch-file-list,.batch-results-wrap{margin-top:14px;padding:12px;border:1px solid rgba(91,190,226,.22);border-radius:16px;background:rgba(7,24,42,.72)}
+.batch-file-row,.batch-result-row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 2px;border-bottom:1px solid rgba(255,255,255,.08)}
+.batch-file-row:last-of-type,.batch-result-row:last-child{border-bottom:0}
+.batch-file-info{display:flex;flex:1;min-width:0;flex-direction:column;gap:4px}
+.batch-file-info strong,.batch-result-row span{overflow-wrap:anywhere;font-size:13px}
+.batch-file-info small,.batch-summary{color:#9bb0c4;font-size:11px}
+.batch-file-row button{border:1px solid rgba(255,120,120,.3);border-radius:9px;padding:7px 10px;background:rgba(255,80,80,.08);color:#ffaaaa;font-size:11px}
+.batch-result-row a{white-space:nowrap;color:#75e5c5;font-size:12px;font-weight:700;text-decoration:none}
+.batch-results-wrap h3{margin:0 0 8px;font-size:14px}
+.batch-summary{margin:10px 0 0}
