@@ -142,8 +142,17 @@ async function callGeminiJson(contents, label) {
   const data = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(data.error?.message || `Gemini ${label} failed.`);
   const raw = data.candidates?.[0]?.content?.parts?.map(p => p.text || "").join("").trim() || "";
-  try { return JSON.parse(raw.replace(/^\s*```(?:json)?\s*|\s*```\s*$/g, "")); }
-  catch { throw new Error(`Gemini returned invalid JSON during ${label}.`); }
+  const cleaned = raw.replace(/^\s*```(?:json)?\s*/i, "").replace(/\s*```\s*$/, "").trim();
+  try { return JSON.parse(cleaned); }
+  catch (firstError) {
+    const first = cleaned.indexOf("{");
+    const last = cleaned.lastIndexOf("}");
+    if (first >= 0 && last > first) {
+      try { return JSON.parse(cleaned.slice(first, last + 1)); } catch {}
+    }
+    console.error(`Gemini invalid JSON (${label}); finishReason=${data.candidates?.[0]?.finishReason || "unknown"}; response=${raw.slice(0, 1200)}`);
+    throw new Error(`Gemini returned invalid JSON during ${label}. Please retry with a shorter clip.`);
+  }
 }
 
 function isValidKhmerText(value) {
@@ -212,6 +221,10 @@ ${JSON.stringify({ segments: sourceSegments })}` }]
   return segments.sort((a, b) => a.start - b.start);
 }
 
+let lastEdgeTtsRequestAt = 0;
+const EDGE_TTS_MIN_INTERVAL_MS = 2200;
+const wait = (ms) => new Promise(resolve => setTimeout(resolve, ms));
+
 async function synthesizeKhmerSpeech(text, _voiceId, voiceType = "female") {
   const cleanText = String(text || "").trim().slice(0, 4500);
   if (!cleanText || !isValidKhmerText(cleanText)) {
@@ -220,19 +233,35 @@ async function synthesizeKhmerSpeech(text, _voiceId, voiceType = "female") {
   const voice = voiceType === "male" ? "km-KH-PisethNeural" : "km-KH-SreymomNeural";
   const audioPath = path.join(OUTPUT_DIR, `${crypto.randomUUID()}-khmer-tts.mp3`);
   try {
-    const tts = new EdgeTTS({
-      voice,
-      lang: "km-KH",
-      outputFormat: "audio-24khz-96kbitrate-mono-mp3",
-      timeout: 60000
-    });
-    await tts.ttsPromise(cleanText, audioPath);
-    const audio = await fs.promises.readFile(audioPath);
-    if (!audio.length) throw new Error("Khmer TTS បានបង្កើតឯកសារសំឡេងទទេ។");
-    return audio;
-  } catch (error) {
-    console.error("Microsoft Khmer TTS error:", error);
-    throw new Error(`មិនអាចបង្កើតសំឡេង Khmer TTS (${voice}) បានទេ៖ ${error.message}`);
+    let lastError;
+    for (let attempt = 0; attempt < 4; attempt++) {
+      const waitForSlot = Math.max(0, EDGE_TTS_MIN_INTERVAL_MS - (Date.now() - lastEdgeTtsRequestAt));
+      if (waitForSlot) await wait(waitForSlot);
+      lastEdgeTtsRequestAt = Date.now();
+      try {
+        const tts = new EdgeTTS({
+          voice,
+          lang: "km-KH",
+          outputFormat: "audio-24khz-96kbitrate-mono-mp3",
+          timeout: 90000
+        });
+        await tts.ttsPromise(cleanText, audioPath);
+        const audio = await fs.promises.readFile(audioPath);
+        if (!audio.length) throw new Error("Khmer TTS បានបង្កើតឯកសារសំឡេងទទេ។");
+        return audio;
+      } catch (error) {
+        lastError = error;
+        safeUnlink(audioPath);
+        const message = String(error?.message || error);
+        const rateLimited = /429|too many requests|unexpected server response/i.test(message);
+        if (!rateLimited || attempt === 3) break;
+        const backoff = [8000, 20000, 45000][attempt];
+        console.warn(`Khmer TTS rate limited; retry ${attempt + 1}/3 after ${backoff}ms`);
+        await wait(backoff);
+      }
+    }
+    console.error("Microsoft Khmer TTS error:", lastError);
+    throw new Error(`សេវា Khmer TTS កំពុងកំណត់ចំនួនសំណើ។ សូមសាកល្បងម្ដងទៀតពេលក្រោយ។ (${lastError?.message || "TTS unavailable"})`);
   } finally {
     safeUnlink(audioPath);
   }
