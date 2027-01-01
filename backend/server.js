@@ -573,11 +573,6 @@ app.post("/api/jobs", (req, res) => {
       : useAiVoice2
         ? AI_VOICE_2_ID
         : DEFAULT_VOICE_ID;
-    if (!selectedVoiceId && !useHumanVoice) {
-      safeUnlink(req.file.path);
-      return res.status(503).json({ ok: false, error: "មិនទាន់កំណត់សំឡេង AI នៅ Render ទេ។" });
-    }
-
     const jobId = crypto.randomUUID();
     const job = {
       id: jobId,
