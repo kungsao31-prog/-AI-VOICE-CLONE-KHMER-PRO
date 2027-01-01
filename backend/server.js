@@ -11,197 +11,579 @@ const app = express();
 const PORT = Number(process.env.PORT || 10000);
 const MAX_VIDEO_MB = Math.max(1, Number(process.env.MAX_VIDEO_MB || 500));
 const UPLOAD_DIR = process.env.UPLOAD_DIR || "/tmp/ai-voice-clone-khmer-pro/uploads";
-const GEMINI_MODEL = process.env.GEMINI_MODEL || "gemini-3.8-flash";
+const OUTPUT_DIR = process.env.OUTPUT_DIR || "/tmp/ai-voice-clone-khmer-pro/outputs";
+const GEMINI_MODEL = process.env.GEMINI_MODEL || "gemini-2.5-flash";
 const ELEVENLABS_MODEL = process.env.ELEVENLABS_MODEL || "eleven_multilingual_v2";
-fs.mkdirSync(UPLOAD_DIR, { recursive: true });
+const DEFAULT_VOICE_ID = process.env.ELEVENLABS_DEFAULT_VOICE_ID || "";
 
-app.use(cors({ origin: process.env.ALLOWED_ORIGIN ? process.env.ALLOWED_ORIGIN.split(",").map(v => v.trim()) : true }));
+fs.mkdirSync(UPLOAD_DIR, { recursive: true });
+fs.mkdirSync(OUTPUT_DIR, { recursive: true });
+
+app.use(
+  cors({
+    origin: process.env.ALLOWED_ORIGIN
+      ? process.env.ALLOWED_ORIGIN.split(",").map((v) => v.trim())
+      : true,
+  })
+);
 app.use(express.json({ limit: "2mb" }));
+
+// Log រាល់ request ដើម្បីងាយស្រួលពិនិត្យលើ Render Logs
+app.use((req, _res, next) => {
+  console.log(`[${new Date().toISOString()}] ${req.method} ${req.url}`);
+  next();
+});
 
 const videoUpload = multer({
   storage: multer.diskStorage({
     destination: (_req, _file, cb) => cb(null, UPLOAD_DIR),
-    filename: (_req, file, cb) => cb(null, crypto.randomUUID() + path.extname(file.originalname || "").toLowerCase().slice(0, 10))
+    filename: (_req, file, cb) =>
+      cb(
+        null,
+        crypto.randomUUID() +
+          path.extname(file.originalname || ".mp4").toLowerCase().slice(0, 10)
+      ),
   }),
   limits: { fileSize: MAX_VIDEO_MB * 1024 * 1024, files: 1 },
   fileFilter: (_req, file, cb) => {
     const ext = path.extname(file.originalname || "").toLowerCase();
-    const allowed = file.mimetype?.startsWith("video/") || [".mp4", ".m4v", ".mov", ".mkv", ".webm", ".3gp"].includes(ext);
+    const allowed =
+      file.mimetype?.startsWith("video/") ||
+      [".mp4", ".m4v", ".mov", ".mkv", ".webm", ".3gp"].includes(ext);
     cb(allowed ? null : new Error("សូមជ្រើសរើសឯកសារវីដេអូ។"), allowed);
-  }
+  },
 });
+
 const audioUpload = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: 25 * 1024 * 1024, files: 1 },
-  fileFilter: (_req, file, cb) => /^audio\//.test(file.mimetype) ? cb(null, true) : cb(new Error("សូមជ្រើសរើសឯកសារសំឡេង MP3, WAV ឬ M4A។"))
+  fileFilter: (_req, file, cb) =>
+    /^audio\//.test(file.mimetype)
+      ? cb(null, true)
+      : cb(new Error("សូមជ្រើសរើសឯកសារសំឡេង MP3, WAV ឬ M4A។")),
 });
+
 const jobs = new Map();
 const ffmpegAvailable = Boolean(ffmpegPath && fs.existsSync(ffmpegPath));
 
-app.get("/", (_req, res) => res.json({
-  ok: true,
-  app: "AI-VOICE-CLONE-KHMER-PRO",
-  message: "Backend is running. Use /health for diagnostics.",
-  health: "/health"
-}));
+function safeUnlink(filePath) {
+  if (!filePath) return;
+  fs.unlink(filePath, () => {});
+}
 
-app.get("/health", (_req, res) => res.json({
-  ok: true,
-  app: "AI-VOICE-CLONE-KHMER-PRO",
-  service: "independent-backend",
-  uploadLimitMB: MAX_VIDEO_MB,
-  geminiConfigured: Boolean(process.env.GEMINI_API_KEY),
-  elevenLabsConfigured: Boolean(process.env.ELEVENLABS_API_KEY),
-  ffmpegConfigured: ffmpegAvailable,
-  processingReady: false,
-  note: "FFmpeg is bundled for media inspection; automated transcription, OCR replacement, dubbing and MP4 rendering are not yet enabled."
-}));
+function runFfmpeg(args, timeoutMs = 120000) {
+  return new Promise((resolve, reject) => {
+    if (!ffmpegAvailable) {
+      return reject(new Error("FFmpeg មិនទាន់អាចប្រើបាននៅលើ Server នេះទេ។"));
+    }
+    const child = spawn(ffmpegPath, args, { stdio: ["ignore", "ignore", "pipe"] });
+    let stderr = "";
+    const timer = setTimeout(() => {
+      child.kill("SIGKILL");
+      reject(new Error("FFmpeg ដំណើរការលើសពេលកំណត់ (Timeout)។"));
+    }, timeoutMs);
+
+    child.stderr.on("data", (chunk) => {
+      stderr = (stderr + chunk.toString()).slice(-20000);
+    });
+    child.on("error", (err) => {
+      clearTimeout(timer);
+      reject(err);
+    });
+    child.on("close", (code) => {
+      clearTimeout(timer);
+      if (code === 0) return resolve(stderr);
+      reject(new Error(`FFmpeg error (code ${code}): ${stderr.slice(-1000)}`));
+    });
+  });
+}
+
+async function transcribeAndTranslateAudioToKhmer(audioPath, sourceLanguage = "auto") {
+  if (!process.env.GEMINI_API_KEY) {
+    throw new Error("សូមកំណត់ GEMINI_API_KEY នៅ Render ជាមុនសិន។");
+  }
+  const audioBuffer = await fs.promises.readFile(audioPath);
+  const base64Audio = audioBuffer.toString("base64");
+
+  const langHint =
+    sourceLanguage && sourceLanguage !== "auto"
+      ? `The source language is ${sourceLanguage}.`
+      : "Auto-detect the source language.";
+
+  const response = await fetch(
+    `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+      GEMINI_MODEL
+    )}:generateContent`,
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-goog-api-key": process.env.GEMINI_API_KEY,
+      },
+      body: JSON.stringify({
+        contents: [
+          {
+            parts: [
+              {
+                text: `Listen to this audio carefully. ${langHint} Transcribe the spoken dialogue and translate it directly into natural, fluent Khmer suitable for voice dubbing. Return ONLY the Khmer translated script without explanations or timestamps.`,
+              },
+              {
+                inlineData: {
+                  mimeType: "audio/mp3",
+                  data: base64Audio,
+                },
+              },
+            ],
+          },
+        ],
+      }),
+    }
+  );
+
+  const data = await response.json();
+  if (!response.ok) {
+    throw new Error(data.error?.message || "Gemini មិនអាចបកប្រែសំឡេងបានទេ។");
+  }
+  const translatedText = data.candidates?.[0]?.content?.parts
+    ?.map((p) => p.text || "")
+    .join("")
+    .trim();
+  if (!translatedText) {
+    throw new Error("Gemini មិនបានត្រឡប់អត្ថបទបកប្រែខ្មែរទេ។");
+  }
+  return translatedText;
+}
+
+async function synthesizeKhmerSpeech(text, voiceId) {
+  if (!process.env.ELEVENLABS_API_KEY) {
+    throw new Error("សូមកំណត់ ELEVENLABS_API_KEY នៅ Render ជាមុនសិន។");
+  }
+  const targetVoiceId = String(voiceId || DEFAULT_VOICE_ID || "").trim();
+  if (!targetVoiceId) {
+    throw new Error("សូមផ្តល់ voiceId ឬកំណត់ ELEVENLABS_DEFAULT_VOICE_ID នៅ Render។");
+  }
+
+  const trimmedText = text.slice(0, 4500);
+  const upstream = await fetch(
+    `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(targetVoiceId)}`,
+    {
+      method: "POST",
+      headers: {
+        "xi-api-key": process.env.ELEVENLABS_API_KEY,
+        "Content-Type": "application/json",
+        Accept: "audio/mpeg",
+      },
+      body: JSON.stringify({
+        text: trimmedText,
+        model_id: ELEVENLABS_MODEL,
+        language_code: "km",
+        voice_settings: { stability: 0.5, similarity_boost: 0.75 },
+      }),
+    }
+  );
+
+  if (!upstream.ok) {
+    const detail = await upstream.text();
+    throw new Error(detail.slice(0, 500) || "ElevenLabs TTS បរាជ័យ។");
+  }
+  return Buffer.from(await upstream.arrayBuffer());
+}
+
+async function processVideoJob(jobId, inputVideoPath) {
+  const job = jobs.get(jobId);
+  if (!job) return;
+
+  const extractedAudioPath = path.join(OUTPUT_DIR, `${jobId}-source.mp3`);
+  const dubbedAudioPath = path.join(OUTPUT_DIR, `${jobId}-khmer.mp3`);
+  const outputVideoPath = path.join(OUTPUT_DIR, `${jobId}-dubbed.mp4`);
+
+  try {
+    // 1. ដកសំឡេងចេញពីវីដេអូដើម
+    job.status = "extracting_audio";
+    job.progress = 15;
+    job.message = "កំពុងដកសំឡេងចេញពីវីដេអូ...";
+    await runFfmpeg([
+      "-y",
+      "-hide_banner",
+      "-i",
+      inputVideoPath,
+      "-vn",
+      "-ac",
+      "1",
+      "-ar",
+      "16000",
+      "-b:a",
+      "64k",
+      extractedAudioPath,
+    ]);
+
+    // 2. ស្ដាប់ និងបកប្រែជាភាសាខ្មែរដោយ Gemini
+    job.status = "translating";
+    job.progress = 40;
+    job.message = "កំពុងបកប្រែសំឡេងជាភាសាខ្មែរ...";
+    const translatedText = await transcribeAndTranslateAudioToKhmer(
+      extractedAudioPath,
+      job.sourceLanguage
+    );
+    job.translatedText = translatedText;
+
+    // 3. បង្កើតសំឡេងខ្មែរដោយ ElevenLabs
+    job.status = "generating_speech";
+    job.progress = 70;
+    job.message = "កំពុងបង្កើតសំឡេងខ្មែរ...";
+    const audioBuffer = await synthesizeKhmerSpeech(translatedText, job.voiceId);
+    await fs.promises.writeFile(dubbedAudioPath, audioBuffer);
+
+    // 4. បញ្ចូលសំឡេងខ្មែរត្រឡប់ចូលវីដេអូ MP4
+    job.status = "rendering_mp4";
+    job.progress = 85;
+    job.message = "កំពុងផលិតវីដេអូ MP4...";
+
+    if (job.replaceOriginalAudio) {
+      await runFfmpeg([
+        "-y",
+        "-hide_banner",
+        "-i",
+        inputVideoPath,
+        "-i",
+        dubbedAudioPath,
+        "-map",
+        "0:v:0",
+        "-map",
+        "1:a:0",
+        "-c:v",
+        "copy",
+        "-c:a",
+        "aac",
+        "-b:a",
+        "128k",
+        "-shortest",
+        outputVideoPath,
+      ]);
+    } else {
+      await runFfmpeg([
+        "-y",
+        "-hide_banner",
+        "-i",
+        inputVideoPath,
+        "-i",
+        dubbedAudioPath,
+        "-filter_complex",
+        "[0:a]volume=0.25[a0];[1:a]volume=1.0[a1];[a0][a1]amix=inputs=2:duration=first:dropout_transition=2[aout]",
+        "-map",
+        "0:v:0",
+        "-map",
+        "[aout]",
+        "-c:v",
+        "copy",
+        "-c:a",
+        "aac",
+        "-b:a",
+        "128k",
+        "-shortest",
+        outputVideoPath,
+      ]);
+    }
+
+    job.status = "completed";
+    job.progress = 100;
+    job.outputPath = outputVideoPath;
+    job.downloadUrl = `/api/jobs/${jobId}/download`;
+    job.message = "រួចរាល់! អាចទាញយកវីដេអូ MP4 បាន។";
+  } catch (err) {
+    console.error(`Job ${jobId} failed:`, err);
+    job.status = "failed";
+    job.error = err.message || "មានបញ្ហាក្នុងការបំលែងវីដេអូ។";
+    job.message = job.error;
+    safeUnlink(outputVideoPath);
+  } finally {
+    safeUnlink(inputVideoPath);
+    safeUnlink(extractedAudioPath);
+    safeUnlink(dubbedAudioPath);
+  }
+}
+
+app.get("/", (_req, res) =>
+  res.json({
+    ok: true,
+    app: "AI-VOICE-CLONE-KHMER-PRO",
+    message: "Backend is running. Use /health for diagnostics.",
+    health: "/health",
+  })
+);
+
+app.get("/health", (_req, res) => {
+  const geminiConfigured = Boolean(process.env.GEMINI_API_KEY);
+  const elevenLabsConfigured = Boolean(process.env.ELEVENLABS_API_KEY);
+  res.json({
+    ok: true,
+    app: "AI-VOICE-CLONE-KHMER-PRO",
+    service: "independent-backend",
+    uploadLimitMB: MAX_VIDEO_MB,
+    geminiConfigured,
+    elevenLabsConfigured,
+    defaultVoiceConfigured: Boolean(DEFAULT_VOICE_ID),
+    ffmpegConfigured: ffmpegAvailable,
+    processingReady: ffmpegAvailable && geminiConfigured && elevenLabsConfigured,
+  });
+});
 
 app.post("/api/translate", async (req, res) => {
   try {
-    if (!process.env.GEMINI_API_KEY) return res.status(503).json({ ok:false, error:"សូមកំណត់ GEMINI_API_KEY នៅ Render ជាមុនសិន។" });
+    if (!process.env.GEMINI_API_KEY)
+      return res.status(503).json({ ok: false, error: "សូមកំណត់ GEMINI_API_KEY នៅ Render ជាមុនសិន។" });
     const text = String(req.body?.text || "").trim();
-    if (!text) return res.status(400).json({ ok:false, error:"សូមបញ្ចូលអត្ថបទសម្រាប់បកប្រែ។" });
-    if (text.length > 30000) return res.status(413).json({ ok:false, error:"អត្ថបទវែងពេក។ សូមបំបែកជាផ្នែកតូចៗ។" });
-    const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(GEMINI_MODEL)}:generateContent`, {
-      method:"POST",
-      headers:{ "Content-Type":"application/json", "x-goog-api-key":process.env.GEMINI_API_KEY },
-      body:JSON.stringify({ contents:[{ parts:[{ text:`Translate the following spoken transcript into natural, faithful Khmer. Preserve meaning, names, numbers and speaker intent. Return only the Khmer translation, without explanation.\n\n${text}` }] }] })
-    });
+    if (!text) return res.status(400).json({ ok: false, error: "សូមបញ្ចូលអត្ថបទសម្រាប់បកប្រែ។" });
+    if (text.length > 30000)
+      return res.status(413).json({ ok: false, error: "អត្ថបទវែងពេក។ សូមបំបែកជាផ្នែកតូចៗ។" });
+
+    const response = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+        GEMINI_MODEL
+      )}:generateContent`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-goog-api-key": process.env.GEMINI_API_KEY,
+        },
+        body: JSON.stringify({
+          contents: [
+            {
+              parts: [
+                {
+                  text: `Translate the following spoken transcript into natural, faithful Khmer. Preserve meaning, names, numbers and speaker intent. Return only the Khmer translation, without explanation.\n\n${text}`,
+                },
+              ],
+            },
+          ],
+        }),
+      }
+    );
     const data = await response.json();
-    if (!response.ok) return res.status(response.status).json({ ok:false, error:data.error?.message || "Gemini មិនអាចបកប្រែបានទេ។" });
-    const translatedText = data.candidates?.[0]?.content?.parts?.map(p => p.text || "").join("").trim();
-    if (!translatedText) return res.status(502).json({ ok:false, error:"Gemini មិនបានត្រឡប់អត្ថបទបកប្រែទេ។" });
-    res.json({ ok:true, model:GEMINI_MODEL, translatedText });
+    if (!response.ok)
+      return res
+        .status(response.status)
+        .json({ ok: false, error: data.error?.message || "Gemini មិនអាចបកប្រែបានទេ។" });
+    const translatedText = data.candidates?.[0]?.content?.parts
+      ?.map((p) => p.text || "")
+      .join("")
+      .trim();
+    if (!translatedText)
+      return res.status(502).json({ ok: false, error: "Gemini មិនបានត្រឡប់អត្ថបទបកប្រែទេ។" });
+    res.json({ ok: true, model: GEMINI_MODEL, translatedText });
   } catch (error) {
     console.error("Gemini translation error:", error);
-    res.status(500).json({ ok:false, error:"មានបញ្ហាក្នុងការភ្ជាប់ Gemini។" });
+    res.status(500).json({ ok: false, error: "មានបញ្ហាក្នុងការភ្ជាប់ Gemini។" });
   }
 });
 
 app.post("/api/voices/clone", (req, res) => {
-  audioUpload.single("sample")(req, res, async error => {
-    if (error) return res.status(400).json({ ok:false, error:error.message });
+  audioUpload.single("sample")(req, res, async (error) => {
+    if (error) return res.status(400).json({ ok: false, error: error.message });
     try {
-      if (!process.env.ELEVENLABS_API_KEY) return res.status(503).json({ ok:false, error:"សូមកំណត់ ELEVENLABS_API_KEY នៅ Render ជាមុនសិន។" });
-      if (req.body?.voiceConsent !== "true") return res.status(403).json({ ok:false, error:"ត្រូវមានការយល់ព្រមច្បាស់លាស់ពីម្ចាស់សំឡេងជាមុនសិន។" });
-      if (!req.file) return res.status(400).json({ ok:false, error:"សូមផ្ទុកឯកសារសំឡេងគំរូ។" });
-      const name = String(req.body?.name || "Khmer Authorized Voice").trim().slice(0,80);
+      if (!process.env.ELEVENLABS_API_KEY)
+        return res
+          .status(503)
+          .json({ ok: false, error: "សូមកំណត់ ELEVENLABS_API_KEY នៅ Render ជាមុនសិន។" });
+      if (req.body?.voiceConsent !== "true")
+        return res
+          .status(403)
+          .json({ ok: false, error: "ត្រូវមានការយល់ព្រមច្បាស់លាស់ពីម្ចាស់សំឡេងជាមុនសិន។" });
+      if (!req.file)
+        return res.status(400).json({ ok: false, error: "សូមផ្ទុកឯកសារសំឡេងគំរូ។" });
+
+      const name = String(req.body?.name || "Khmer Authorized Voice").trim().slice(0, 80);
       const form = new FormData();
       form.append("name", name);
-      form.append("description", "Voice clone created with explicit owner consent in AI VOICE CLONE KHMER PRO.");
-      form.append("files", new Blob([req.file.buffer], { type:req.file.mimetype }), req.file.originalname || "voice-sample.mp3");
+      form.append(
+        "description",
+        "Voice clone created with explicit owner consent in AI VOICE CLONE KHMER PRO."
+      );
+      form.append(
+        "files",
+        new Blob([req.file.buffer], { type: req.file.mimetype }),
+        req.file.originalname || "voice-sample.mp3"
+      );
       const upstream = await fetch("https://api.elevenlabs.io/v1/voices/add", {
-        method:"POST",
-        headers:{ "xi-api-key":process.env.ELEVENLABS_API_KEY },
-        body:form
+        method: "POST",
+        headers: { "xi-api-key": process.env.ELEVENLABS_API_KEY },
+        body: form,
       });
       const data = await upstream.json();
-      if (!upstream.ok) return res.status(upstream.status).json({ ok:false, error:data.detail?.message || data.detail || "ElevenLabs មិនអាចបង្កើត Voice Clone បានទេ។" });
-      res.status(201).json({ ok:true, voiceId:data.voice_id, requiresVerification:Boolean(data.requires_verification), message:"បានបង្កើត Voice Clone។ សូមគោរពការអនុញ្ញាត និងលក្ខខណ្ឌសេវា។" });
+      if (!upstream.ok)
+        return res.status(upstream.status).json({
+          ok: false,
+          error: data.detail?.message || data.detail || "ElevenLabs មិនអាចបង្កើត Voice Clone បានទេ។",
+        });
+      res.status(201).json({
+        ok: true,
+        voiceId: data.voice_id,
+        requiresVerification: Boolean(data.requires_verification),
+        message: "បានបង្កើត Voice Clone។ សូមគោរពការអនុញ្ញាត និងលក្ខខណ្ឌសេវា។",
+      });
     } catch (e) {
-      console.error("Voice clone error:",e);
-      res.status(500).json({ ok:false, error:"មានបញ្ហាក្នុងការបង្កើត Voice Clone។" });
+      console.error("Voice clone error:", e);
+      res.status(500).json({ ok: false, error: "មានបញ្ហាក្នុងការបង្កើត Voice Clone។" });
     }
   });
 });
 
 app.post("/api/speech", async (req, res) => {
   try {
-    if (!process.env.ELEVENLABS_API_KEY) return res.status(503).json({ ok:false, error:"សូមកំណត់ ELEVENLABS_API_KEY នៅ Render ជាមុនសិន។" });
     const text = String(req.body?.text || "").trim();
-    const voiceId = String(req.body?.voiceId || process.env.ELEVENLABS_DEFAULT_VOICE_ID || "").trim();
-    if (!text || text.length > 5000) return res.status(400).json({ ok:false, error:"អត្ថបទត្រូវមានពី 1 ដល់ 5000 តួអក្សរ។" });
-    if (!voiceId) return res.status(400).json({ ok:false, error:"សូមផ្តល់ voiceId ឬកំណត់ ELEVENLABS_DEFAULT_VOICE_ID។" });
-    const upstream = await fetch(`https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(voiceId)}`, {
-      method:"POST",
-      headers:{ "xi-api-key":process.env.ELEVENLABS_API_KEY, "Content-Type":"application/json", "Accept":"audio/mpeg" },
-      body:JSON.stringify({ text, model_id:ELEVENLABS_MODEL, language_code:"km", voice_settings:{ stability:0.5, similarity_boost:0.75 } })
-    });
-    if (!upstream.ok) {
-      const detail = await upstream.text();
-      return res.status(upstream.status).json({ ok:false, error:detail.slice(0,1000) || "ElevenLabs TTS failed." });
-    }
-    const audio = Buffer.from(await upstream.arrayBuffer());
-    res.setHeader("Content-Type","audio/mpeg");
-    res.setHeader("Content-Disposition",'attachment; filename="khmer-voice.mp3"');
-    res.setHeader("Content-Length",audio.length);
+    const voiceId = String(req.body?.voiceId || DEFAULT_VOICE_ID || "").trim();
+    if (!text || text.length > 5000)
+      return res.status(400).json({ ok: false, error: "អត្ថបទត្រូវមានពី 1 ដល់ 5000 តួអក្សរ។" });
+
+    const audio = await synthesizeKhmerSpeech(text, voiceId);
+    res.setHeader("Content-Type", "audio/mpeg");
+    res.setHeader("Content-Disposition", 'attachment; filename="khmer-voice.mp3"');
+    res.setHeader("Content-Length", audio.length);
     res.send(audio);
   } catch (e) {
-    console.error("Speech generation error:",e);
-    res.status(500).json({ ok:false, error:"មានបញ្ហាក្នុងការបង្កើតសំឡេង។" });
+    console.error("Speech generation error:", e);
+    res.status(500).json({ ok: false, error: e.message || "មានបញ្ហាក្នុងការបង្កើតសំឡេង។" });
   }
 });
 
-
 app.post("/api/media/probe", (req, res) => {
-  videoUpload.single("video")(req, res, error => {
+  videoUpload.single("video")(req, res, (error) => {
     if (error) {
       const tooLarge = error instanceof multer.MulterError && error.code === "LIMIT_FILE_SIZE";
-      return res.status(tooLarge ? 413 : 400).json({ ok:false, error:tooLarge ? `វីដេអូធំពេក។ ទំហំអតិបរមា ${MAX_VIDEO_MB} MB។` : error.message || "មិនអាចទទួលឯកសារបានទេ។" });
+      return res.status(tooLarge ? 413 : 400).json({
+        ok: false,
+        error: tooLarge
+          ? `វីដេអូធំពេក។ ទំហំអតិបរមា ${MAX_VIDEO_MB} MB។`
+          : error.message || "មិនអាចទទួលឯកសារបានទេ។",
+      });
     }
-    if (!req.file) return res.status(400).json({ ok:false, error:"សូមភ្ជាប់ឯកសារវីដេអូ។" });
+    if (!req.file) return res.status(400).json({ ok: false, error: "សូមភ្ជាប់ឯកសារវីដេអូ។" });
     if (!ffmpegAvailable) {
-      fs.unlink(req.file.path, () => {});
-      return res.status(503).json({ ok:false, error:"FFmpeg មិនទាន់អាចប្រើបាននៅលើ Server នេះទេ។" });
+      safeUnlink(req.file.path);
+      return res.status(503).json({ ok: false, error: "FFmpeg មិនទាន់អាចប្រើបាននៅលើ Server នេះទេ។" });
     }
-    const child = spawn(ffmpegPath, ["-hide_banner", "-i", req.file.path, "-map", "0:v:0", "-frames:v", "1", "-f", "null", "-"], { stdio:["ignore","ignore","pipe"] });
+    const child = spawn(
+      ffmpegPath,
+      ["-hide_banner", "-i", req.file.path, "-map", "0:v:0", "-frames:v", "1", "-f", "null", "-"],
+      { stdio: ["ignore", "ignore", "pipe"] }
+    );
     let stderr = "";
     const timeout = setTimeout(() => child.kill("SIGKILL"), 30000);
-    child.stderr.on("data", chunk => { stderr = (stderr + chunk.toString()).slice(-20000); });
-    child.on("error", err => {
-      clearTimeout(timeout);
-      fs.unlink(req.file.path, () => {});
-      res.status(500).json({ ok:false, error:"មិនអាចចាប់ផ្តើម FFmpeg បានទេ។", detail:err.message });
+    child.stderr.on("data", (chunk) => {
+      stderr = (stderr + chunk.toString()).slice(-20000);
     });
-    child.on("close", code => {
+    child.on("error", (err) => {
       clearTimeout(timeout);
-      fs.unlink(req.file.path, () => {});
-      const duration = stderr.match(/Duration:\\s*(\\d{2}:\\d{2}:\\d{2}\\.\\d+)/)?.[1] || null;
-      const videoStream = stderr.match(/Stream #\\d+:\\d+[^\\n]*Video:([^,\\n]+)[^\\n]*?(\\d{2,5}x\\d{2,5})/);
-      const audioStream = /Stream #\\d+:\\d+[^\\n]*Audio:/.test(stderr);
-      if (!duration && !videoStream) return res.status(422).json({ ok:false, error:"FFmpeg មិនអាចអានវីដេអូនេះបានទេ។", detail:stderr.slice(-2500) });
-      res.json({ ok:true, inspected:true, duration, videoCodec:videoStream?.[1]?.trim() || null, resolution:videoStream?.[2] || null, hasAudio:audioStream, ffmpegExitCode:code });
+      safeUnlink(req.file.path);
+      res.status(500).json({ ok: false, error: "មិនអាចចាប់ផ្តើម FFmpeg បានទេ។", detail: err.message });
+    });
+    child.on("close", (code) => {
+      clearTimeout(timeout);
+      safeUnlink(req.file.path);
+      const duration = stderr.match(/Duration:\s*(\d{2}:\d{2}:\d{2}\.\d+)/)?.[1] || null;
+      const videoStream = stderr.match(
+        /Stream #\d+:\d+[^\n]*Video:([^,\n]+)[^\n]*?(\d{2,5}x\d{2,5})/
+      );
+      const audioStream = /Stream #\d+:\d+[^\n]*Audio:/.test(stderr);
+      if (!duration && !videoStream)
+        return res.status(422).json({
+          ok: false,
+          error: "FFmpeg មិនអាចអានវីដេអូនេះបានទេ។",
+          detail: stderr.slice(-2500),
+        });
+      res.json({
+        ok: true,
+        inspected: true,
+        duration,
+        videoCodec: videoStream?.[1]?.trim() || null,
+        resolution: videoStream?.[2] || null,
+        hasAudio: audioStream,
+        ffmpegExitCode: code,
+      });
     });
   });
 });
 
 app.post("/api/jobs", (req, res) => {
-  videoUpload.single("video")(req, res, error => {
+  videoUpload.single("video")(req, res, (error) => {
     if (error) {
       const tooLarge = error instanceof multer.MulterError && error.code === "LIMIT_FILE_SIZE";
-      return res.status(tooLarge ? 413 : 400).json({ ok:false, error:tooLarge ? `វីដេអូធំពេក។ ទំហំអតិបរមា ${MAX_VIDEO_MB} MB។` : error.message || "មិនអាចទទួលឯកសារបានទេ។" });
+      return res.status(tooLarge ? 413 : 400).json({
+        ok: false,
+        error: tooLarge
+          ? `វីដេអូធំពេក។ ទំហំអតិបរមា ${MAX_VIDEO_MB} MB។`
+          : error.message || "មិនអាចទទួលឯកសារបានទេ។",
+      });
     }
-    if (!req.file) return res.status(400).json({ ok:false, error:"សូមភ្ជាប់ឯកសារវីដេអូ។" });
+    if (!req.file) return res.status(400).json({ ok: false, error: "សូមភ្ជាប់ឯកសារវីដេអូ។" });
+
     const voiceMode = req.body.voiceMode === "clone" ? "clone" : "ai";
     if (voiceMode === "clone" && req.body.voiceConsent !== "true") {
-      fs.unlink(req.file.path, () => {});
-      return res.status(403).json({ ok:false, error:"ត្រូវមានការយល់ព្រមពីម្ចាស់សំឡេងជាមុនសិន។" });
+      safeUnlink(req.file.path);
+      return res.status(403).json({ ok: false, error: "ត្រូវមានការយល់ព្រមពីម្ចាស់សំឡេងជាមុនសិន។" });
     }
+
     const jobId = crypto.randomUUID();
     const job = {
-      id:jobId, status:"uploaded", progress:0, originalName:req.file.originalname,
-      sizeBytes:req.file.size, sourceLanguage:req.body.sourceLanguage || "auto",
-      targetLanguage:"km", voiceMode, voiceType:req.body.voiceType === "male" ? "male" : "female",
-      voiceConsent:req.body.voiceConsent === "true",
-      translateOnScreenText:req.body.translateOnScreenText === "true",
-      replaceOriginalAudio:req.body.replaceOriginalAudio !== "false",
-      createdAt:new Date().toISOString()
+      id: jobId,
+      status: "queued",
+      progress: 5,
+      message: "បានទទួលវីដេអូ កំពុងចាប់ផ្ដើមដំណើរការ...",
+      originalName: req.file.originalname,
+      sizeBytes: req.file.size,
+      sourceLanguage: req.body.sourceLanguage || "auto",
+      targetLanguage: "km",
+      voiceMode,
+      voiceId: String(req.body.voiceId || "").trim() || DEFAULT_VOICE_ID,
+      voiceType: req.body.voiceType === "male" ? "male" : "female",
+      voiceConsent: req.body.voiceConsent === "true",
+      translateOnScreenText: req.body.translateOnScreenText === "true",
+      replaceOriginalAudio: req.body.replaceOriginalAudio !== "false",
+      translatedText: null,
+      downloadUrl: null,
+      error: null,
+      createdAt: new Date().toISOString(),
     };
     jobs.set(jobId, job);
-    res.status(202).json({ ok:true, jobId, status:job.status, progress:0,
-      message:"បានទទួលវីដេអូ។ API បកប្រែ Gemini និង API សំឡេង ElevenLabs ត្រូវបានរៀបចំរួច; ដំណើរការ FFmpeg/OCR និង MP4 export នៅមិនទាន់ភ្ជាប់។" });
+
+    // ចាប់ផ្ដើមដំណើរការនៅ background
+    setImmediate(() => {
+      processVideoJob(jobId, req.file.path);
+    });
+
+    res.status(202).json({
+      ok: true,
+      jobId,
+      status: job.status,
+      progress: job.progress,
+      message: job.message,
+    });
   });
 });
 
-app.get("/api/jobs/:id", (req,res) => {
-  const job=jobs.get(req.params.id);
-  if (!job) return res.status(404).json({ok:false,error:"រកមិនឃើញការងារនេះទេ។"});
-  res.json({ok:true,job});
+app.get("/api/jobs/:id", (req, res) => {
+  const job = jobs.get(req.params.id);
+  if (!job) return res.status(404).json({ ok: false, error: "រកមិនឃើញការងារនេះទេ។" });
+  const { outputPath, ...publicJob } = job;
+  res.json({ ok: true, job: publicJob });
 });
 
-app.use((error,_req,res,_next) => {
-  console.error("Unhandled server error:",error);
-  res.status(500).json({ok:false,error:"មានបញ្ហាផ្នែក Server។"});
+app.get("/api/jobs/:id/download", (req, res) => {
+  const job = jobs.get(req.params.id);
+  if (!job) return res.status(404).json({ ok: false, error: "រកមិនឃើញការងារនេះទេ។" });
+  if (job.status !== "completed" || !job.outputPath || !fs.existsSync(job.outputPath)) {
+    return res.status(409).json({ ok: false, error: "វីដេអូមិនទាន់រួចរាល់សម្រាប់ទាញយកទេ។" });
+  }
+  const safeName = path.basename(job.originalName || "video.mp4", path.extname(job.originalName || ".mp4"));
+  res.download(job.outputPath, `${safeName}-khmer.mp4`);
 });
-app.listen(PORT,"0.0.0.0",() => console.log(`AI VOICE CLONE KHMER PRO backend listening on port ${PORT}`));
+
+app.use((error, _req, res, _next) => {
+  console.error("Unhandled server error:", error);
+  res.status(500).json({ ok: false, error: "មានបញ្ហាផ្នែក Server។" });
+});
+
+app.listen(PORT, "0.0.0.0", () =>
+  console.log(`AI VOICE CLONE KHMER PRO backend listening on port ${PORT}`)
+);
