@@ -6,6 +6,8 @@ on:
     branches: [main]
     paths:
       - "src/**"
+      - "backend/**"
+      - "render.yaml"
       - "index.html"
       - "package.json"
       - "capacitor.config.json"
