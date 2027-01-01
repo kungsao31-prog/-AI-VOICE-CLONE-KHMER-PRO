@@ -267,6 +267,12 @@ async function synthesizeKhmerSpeech(text, _voiceId, voiceType = "female") {
   }
 }
 
+async function getAudioDurationSeconds(audioPath) {
+  const probe = await runFfmpeg(["-hide_banner", "-i", audioPath, "-f", "null", "-"], 60000);
+  const match = probe.match(/Duration:\\s*(\\d{2}):(\\d{2}):(\\d{2}\\.\\d+)/);
+  if (!match) throw new Error("មិនអាចអានរយៈពេលសំឡេង TTS បានទេ។");
+  return Number(match[1]) * 3600 + Number(match[2]) * 60 + Number(match[3]);
+}
 async function processVideoJob(jobId, inputVideoPath) {
   const job = jobs.get(jobId);
   if (!job) return;
@@ -318,23 +324,29 @@ async function processVideoJob(jobId, inputVideoPath) {
     segmentAudioPaths = [];
     const filterParts = [];
     const mixInputs = [];
+    const scheduledStarts = [];
+    let previousSpeechEnd = 0;
     for (let i = 0; i < speakerSegments.length; i++) {
       const segment = speakerSegments[i];
       const gender = segment.gender === "unknown" ? (job.voiceType === "male" ? "male" : "female") : segment.gender;
-      // Always use native Khmer TTS; never pass an ElevenLabs/clone voice into video dubbing.
+      // Generate each turn serially and schedule it after the previous TTS finishes.
       const audioBuffer = await synthesizeKhmerSpeech(segment.text, null, gender);
-      const segmentPath = path.join(OUTPUT_DIR, `${jobId}-segment-${i}.mp3`);
+      const segmentPath = path.join(OUTPUT_DIR, jobId + "-segment-" + i + ".mp3");
       await fs.promises.writeFile(segmentPath, audioBuffer);
       segmentAudioPaths.push(segmentPath);
+      const actualDuration = await getAudioDurationSeconds(segmentPath);
+      const scheduledStart = Math.max(Number(segment.start) || 0, previousSpeechEnd);
+      scheduledStarts.push(scheduledStart);
+      previousSpeechEnd = scheduledStart + actualDuration;
       job.progress = Math.min(78, 42 + Math.round(((i + 1) / speakerSegments.length) * 34));
-      job.message = `កំពុងបង្កើតសំឡេងតួអង្គ ${i + 1}/${speakerSegments.length} · ${gender === "male" ? "ប្រុស" : "ស្រី"}...`;
+      job.message = "កំពុងបង្កើតសំឡេងតួអង្គ " + (i + 1) + "/" + speakerSegments.length + " · " + (gender === "male" ? "ប្រុស" : "ស្រី") + " (មិនឱ្យសំឡេងជាន់គ្នា)...";
     }
     const audioMixArgs = ["-y", "-hide_banner"];
     for (const segmentPath of segmentAudioPaths) audioMixArgs.push("-i", segmentPath);
     speakerSegments.forEach((segment, i) => {
-      const delay = Math.max(0, Math.round(segment.start * 1000));
-      filterParts.push(`[${i}:a]adelay=${delay}:all=1,volume=1.0[a${i}]`);
-      mixInputs.push(`[a${i}]`);
+      const delay = Math.max(0, Math.round(scheduledStarts[i] * 1000));
+      filterParts.push("[" + i + ":a]adelay=" + delay + ":all=1,volume=1.0[a" + i + "]");
+      mixInputs.push("[a" + i + "]");
     });
     filterParts.push(`${mixInputs.join("")}amix=inputs=${mixInputs.length}:duration=longest:dropout_transition=0,alimiter=limit=0.95[outa]`);
     audioMixArgs.push("-filter_complex", filterParts.join(";"), "-map", "[outa]", "-c:a", "libmp3lame", "-b:a", "128k", dubbedAudioPath);
