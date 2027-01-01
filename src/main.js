@@ -55,7 +55,7 @@ app.innerHTML = `
       </div>
       <div class="field-row">
         <label for="voice">ប្រភេទសំឡេងខ្មែរ</label>
-        <select id="voice"><option value="female">ស្រី</option><option value="male">ប្រុស</option></select>
+        <select id="voice"><option value="auto" selected>ស្វ័យប្រវត្តិ · តាមសំឡេងតួអង្គ</option><option value="female">ស្រី</option><option value="male">ប្រុស</option></select>
       </div>
       <label class="toggle-row"><span><b>បកប្រែអក្សរលើវីដេអូ</b><small>មុខងារ OCR នឹងត្រូវភ្ជាប់នៅ Backend</small></span><input id="ocr" type="checkbox" checked /></label>
       <label class="toggle-row"><span><b>ជំនួសសំឡេងដើម</b><small>ប្រើសំឡេងខ្មែរជំនួសសំឡេងដើម</small></span><input id="replace-audio" type="checkbox" checked /></label>
