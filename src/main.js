@@ -24,8 +24,9 @@ app.innerHTML = `
         <small id="file-meta">ឯកសារវីដេអូពីទូរស័ព្ទរបស់អ្នក</small>
         <input id="video" type="file" accept="video/*,.mp4,.m4v,.mov,.mkv,.webm,.3gp" aria-label="ជ្រើសរើសវីដេអូពីទូរស័ព្ទ" />
       </label>
-      <div id="video-preview-wrap" class="video-preview-wrap hidden">
-        <video id="video-preview" controls playsinline preload="metadata"></video>
+      <div id="video-preview-wrap" class="video-preview-wrap player-panel">
+        <div id="video-empty" class="video-empty"><span>▶</span><b>ផ្ទាំងចាក់វីដេអូ</b><small>ជ្រើសរើសវីដេអូខាងលើ ដើម្បីបង្ហាញ និងចាក់មើលនៅទីនេះ</small></div>
+        <video id="video-preview" class="hidden" controls playsinline webkit-playsinline preload="metadata"></video>
         <div class="preview-caption"><span>វីដេអូដើមដែលបានជ្រើសរើស</span><button id="clear-video" type="button">ដកចេញ</button></div>
         <a id="download-original" class="download-link" href="#" download>ទាញយកវីដេអូដើម ↓</a>
       </div>
@@ -86,6 +87,7 @@ const fileLabel = document.querySelector("#file-label");
 const fileMeta = document.querySelector("#file-meta");
 const previewWrap = document.querySelector("#video-preview-wrap");
 const videoPreview = document.querySelector("#video-preview");
+const videoEmpty = document.querySelector("#video-empty");
 const clearVideoButton = document.querySelector("#clear-video");
 const downloadOriginal = document.querySelector("#download-original");
 let previewUrl = null;
@@ -152,7 +154,9 @@ function clearSelectedVideo() {
   videoPreview.pause();
   videoPreview.removeAttribute("src");
   videoPreview.load();
-  previewWrap.classList.add("hidden");
+  previewWrap.classList.remove("hidden");
+  videoPreview.classList.add("hidden");
+  videoEmpty.classList.remove("hidden");
   downloadOriginal.removeAttribute("href");
   downloadOriginal.removeAttribute("download");
   if (previewUrl) URL.revokeObjectURL(previewUrl);
@@ -186,6 +190,8 @@ function handleVideoSelection() {
 
   // បង្ហាញប្រអប់ Preview មុនពេលរង់ចាំ metadata ដើម្បីឱ្យអ្នកប្រើឃើញថាឯកសារត្រូវបានជ្រើសរើស។
   previewWrap.classList.remove("hidden");
+  videoEmpty.classList.add("hidden");
+  videoPreview.classList.remove("hidden");
   fileLabel.textContent = file.name || "វីដេអូដែលបានជ្រើសរើស";
   fileMeta.textContent = (file.size / 1048576).toFixed(1) + " MB · បានជ្រើសរើសរួចរាល់";
   videoPreview.pause();
