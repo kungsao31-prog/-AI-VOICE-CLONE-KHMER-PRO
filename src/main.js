@@ -239,7 +239,6 @@ function showFirstPreview() {
   if (!file) return;
   if (previewUrl) URL.revokeObjectURL(previewUrl);
   previewUrl = URL.createObjectURL(file);
-  selectedFile = file;
   previewWrap.classList.remove("hidden");
   videoEmpty.classList.add("hidden");
   videoPreview.classList.remove("hidden");
