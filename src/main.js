@@ -68,6 +68,12 @@ app.innerHTML = `
         <div class="progress-track"><div id="progress-bar"></div></div>
         <p id="result-message" class="hint">សូមកុំបិទកម្មវិធីក្នុងពេលផ្ញើឯកសារ។</p>
       </div>
+      <div id="output-wrap" class="video-preview-wrap hidden">
+        <video id="output-preview" controls playsinline preload="metadata"></video>
+        <div class="preview-caption"><span>វីដេអូសំឡេងខ្មែរ (MP4)</span></div>
+        <p id="translated-text" class="hint"></p>
+        <a id="download-output" class="download-link" href="#" download="khmer-video.mp4">ទាញយកវីដេអូ MP4 ↓</a>
+      </div>
       <div id="error" class="error hidden" role="alert"></div>
     </section>
     <footer>AI VOICE CLONE KHMER PRO <span>•</span> Independent project</footer>
@@ -83,6 +89,7 @@ const videoPreview = document.querySelector("#video-preview");
 const clearVideoButton = document.querySelector("#clear-video");
 const downloadOriginal = document.querySelector("#download-original");
 let previewUrl = null;
+let pollTimer = null;
 const aiVoice1 = document.querySelector("#ai-voice-1");
 const aiVoice2 = document.querySelector("#ai-voice-2");
 const humanVoice = document.querySelector("#human-voice");
@@ -94,8 +101,19 @@ const progressBar = document.querySelector("#progress-bar");
 const progressPercent = document.querySelector("#progress-percent");
 const progressLabel = document.querySelector("#progress-label");
 const resultMessage = document.querySelector("#result-message");
+const outputWrap = document.querySelector("#output-wrap");
+const outputPreview = document.querySelector("#output-preview");
+const translatedTextEl = document.querySelector("#translated-text");
+const downloadOutput = document.querySelector("#download-output");
 
 let selectedFile = null;
+
+function stopPolling() {
+  if (pollTimer) {
+    clearTimeout(pollTimer);
+    pollTimer = null;
+  }
+}
 
 function humanEnabled() { return humanVoice.checked; }
 function anyVoiceEnabled() { return aiVoice1.checked || aiVoice2.checked || humanVoice.checked; }
@@ -107,6 +125,10 @@ function showError(message) {
   errorBox.textContent = message;
   errorBox.classList.remove("hidden");
 }
+function hideError() {
+  errorBox.textContent = "";
+  errorBox.classList.add("hidden");
+}
 function setProgress(percent, label) {
   const safe = Math.max(0, Math.min(100, Math.round(percent)));
   progressBar.style.width = safe + "%";
@@ -114,7 +136,17 @@ function setProgress(percent, label) {
   progressLabel.textContent = label;
 }
 
+function resetOutput() {
+  outputWrap.classList.add("hidden");
+  outputPreview.pause();
+  outputPreview.removeAttribute("src");
+  outputPreview.load();
+  translatedTextEl.textContent = "";
+  downloadOutput.removeAttribute("href");
+}
+
 function clearSelectedVideo() {
+  stopPolling();
   selectedFile = null;
   videoInput.value = "";
   videoPreview.pause();
@@ -130,7 +162,7 @@ function clearSelectedVideo() {
   updateReady();
 }
 function isSupportedVideoFile(file) {
-  return file.type.startsWith("video/") || /\\.(mp4|m4v|mov|mkv|webm|3gp)$/i.test(file.name || "");
+  return file.type.startsWith("video/") || /\.(mp4|m4v|mov|mkv|webm|3gp)$/i.test(file.name || "");
 }
 function showPreviewMessage(message) {
   if (selectedFile) fileMeta.textContent = (selectedFile.size / 1048576).toFixed(1) + " MB · " + message;
@@ -154,7 +186,7 @@ videoInput.addEventListener("change", () => {
   previewWrap.classList.remove("hidden");
   fileLabel.textContent = selectedFile.name || "វីដេអូដែលបានជ្រើសរើស";
   showPreviewMessage("កំពុងរៀបចំសម្រាប់ចាក់មើល…");
-  errorBox.classList.add("hidden");
+  hideError();
   updateReady();
 });
 clearVideoButton.addEventListener("click", clearSelectedVideo);
@@ -166,6 +198,51 @@ videoPreview.addEventListener("error", () => {
 });
 [aiVoice1, aiVoice2, humanVoice].forEach((input) => input.addEventListener("change", updateReady));
 consentInput.addEventListener("change", updateReady);
+
+async function pollJob(backend, jobId) {
+  try {
+    const res = await fetch(`${backend}/api/jobs/${encodeURIComponent(jobId)}`);
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.job) {
+      startButton.disabled = false;
+      showError(data.error || `មិនអាចពិនិត្យស្ថានភាពការងារបានទេ (${res.status})។`);
+      return;
+    }
+
+    const job = data.job;
+    setProgress(job.progress ?? 0, job.message || job.status || "កំពុងដំណើរការ…");
+    resultMessage.textContent = job.message || `ស្ថានភាព៖ ${job.status}`;
+
+    if (job.translatedText) {
+      translatedTextEl.textContent = "អត្ថបទបកប្រែខ្មែរ៖ " + job.translatedText;
+    }
+
+    if (job.status === "completed") {
+      stopPolling();
+      startButton.disabled = false;
+      setProgress(100, "រួចរាល់!");
+      const downloadUrl = `${backend}${job.downloadUrl || `/api/jobs/${jobId}/download`}`;
+      outputPreview.src = downloadUrl;
+      outputPreview.load();
+      downloadOutput.href = downloadUrl;
+      outputWrap.classList.remove("hidden");
+      return;
+    }
+
+    if (job.status === "failed") {
+      stopPolling();
+      startButton.disabled = false;
+      showError(job.error || job.message || "ការបំលែងវីដេអូបរាជ័យ។");
+      return;
+    }
+
+    pollTimer = setTimeout(() => pollJob(backend, jobId), 2500);
+  } catch {
+    stopPolling();
+    startButton.disabled = false;
+    showError("បាត់ការតភ្ជាប់ពេលកំពុងតាមដានការងារ។");
+  }
+}
 
 startButton.addEventListener("click", () => {
   if (!selectedFile) return;
@@ -183,7 +260,10 @@ startButton.addEventListener("click", () => {
     showError("សូមបញ្ជាក់ការអនុញ្ញាតពីម្ចាស់សំឡេងជាមុន។");
     return;
   }
-  errorBox.classList.add("hidden");
+
+  stopPolling();
+  resetOutput();
+  hideError();
   progressWrap.classList.remove("hidden");
   startButton.disabled = true;
   setProgress(0, "កំពុងផ្ញើវីដេអូ…");
@@ -206,19 +286,20 @@ startButton.addEventListener("click", () => {
   xhr.open("POST", backend + "/api/jobs");
   xhr.upload.onprogress = (event) => {
     if (event.lengthComputable) {
-      const percent = (event.loaded / event.total) * 90;
+      const percent = (event.loaded / event.total) * 15;
       setProgress(percent, "កំពុងផ្ញើវីដេអូ…");
       resultMessage.textContent = "បានផ្ញើ " + (event.loaded / 1048576).toFixed(1) + " MB";
     }
   };
   xhr.onload = () => {
-    startButton.disabled = false;
     let response = {};
     try { response = JSON.parse(xhr.responseText || "{}"); } catch {}
-    if (xhr.status >= 200 && xhr.status < 300) {
-      setProgress(100, "បានផ្ញើឯកសាររួចរាល់");
-      resultMessage.textContent = response.message || "Backend បានទទួលឯកសារ។ ការដំណើរការវីដេអូពេញលេញត្រូវការការភ្ជាប់ worker និង AI services។";
+    if (xhr.status >= 200 && xhr.status < 300 && response.jobId) {
+      setProgress(response.progress ?? 15, response.message || "កំពុងបំលែងវីដេអូ…");
+      resultMessage.textContent = response.message || "កំពុងដំណើរការនៅលើ Server…";
+      pollTimer = setTimeout(() => pollJob(backend, response.jobId), 1500);
     } else {
+      startButton.disabled = false;
       showError(response.error || response.message || "Backend មិនអាចទទួលឯកសារបានទេ (" + xhr.status + ").");
     }
   };
@@ -226,7 +307,10 @@ startButton.addEventListener("click", () => {
     startButton.disabled = false;
     showError("មិនអាចភ្ជាប់ Backend បានទេ។ សូមពិនិត្យ URL និងស្ថានភាព Server។");
   };
-  xhr.onabort = () => { startButton.disabled = false; showError("ការផ្ញើឯកសារត្រូវបានបោះបង់។"); };
+  xhr.onabort = () => {
+    startButton.disabled = false;
+    showError("ការផ្ញើឯកសារត្រូវបានបោះបង់។");
+  };
   xhr.send(data);
 });
 
