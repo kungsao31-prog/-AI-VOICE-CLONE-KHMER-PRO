@@ -14,7 +14,7 @@ const MAX_VIDEO_MB = Math.max(1, Number(process.env.MAX_VIDEO_MB || 500));
 const UPLOAD_DIR = process.env.UPLOAD_DIR || "/tmp/ai-voice-clone-khmer-pro/uploads";
 const OUTPUT_DIR = process.env.OUTPUT_DIR || "/tmp/ai-voice-clone-khmer-pro/outputs";
 const GEMINI_MODEL = process.env.GEMINI_MODEL || "gemini-3.8-flash";
-const ELEVENLABS_MODEL = process.env.ELEVENLABS_MODEL || "eleven_v4";
+const ELEVENLABS_MODEL = process.env.ELEVENLABS_MODEL || "eleven_multilingual_v2";
 const DEFAULT_VOICE_ID = process.env.ELEVENLABS_DEFAULT_VOICE_ID || "";
 const AI_VOICE_2_ID = process.env.ELEVENLABS_AI_VOICE_2_ID || "";
 
@@ -225,13 +225,29 @@ let lastEdgeTtsRequestAt = 0;
 const EDGE_TTS_MIN_INTERVAL_MS = 2200;
 const wait = (ms) => new Promise(resolve => setTimeout(resolve, ms));
 
-async function synthesizeKhmerSpeech(text, _voiceId, voiceType = "female") {
+async function synthesizeKhmerSpeech(text, voiceId, voiceType = "female") {
   const cleanText = String(text || "").trim().slice(0, 4500);
   if (!cleanText || !isValidKhmerText(cleanText)) {
     throw new Error("អត្ថបទសម្រាប់បង្កើតសំឡេងមិនមែនជាភាសាខ្មែរត្រឹមត្រូវទេ។");
   }
+  // Use the selected ElevenLabs Voice ID for an authorized clone or configured AI voice.
+  if (voiceId && process.env.ELEVENLABS_API_KEY) {
+    const response = await fetch("https://api.elevenlabs.io/v1/text-to-speech/" + encodeURIComponent(voiceId) + "?output_format=mp3_44100_128", {
+      method: "POST",
+      headers: { "xi-api-key": process.env.ELEVENLABS_API_KEY, "Content-Type": "application/json", "Accept": "audio/mpeg" },
+      body: JSON.stringify({ text: cleanText, model_id: ELEVENLABS_MODEL, voice_settings: { stability: 0.5, similarity_boost: 0.75 } }),
+      signal: AbortSignal.timeout(120000)
+    });
+    if (!response.ok) {
+      const detail = await response.json().catch(() => ({}));
+      throw new Error(detail.detail?.message || "ElevenLabs TTS failed (HTTP " + response.status + ").");
+    }
+    const audio = Buffer.from(await response.arrayBuffer());
+    if (!audio.length) throw new Error("ElevenLabs មិនបានបង្កើតឯកសារសំឡេងទេ។");
+    return audio;
+  }
   const voice = voiceType === "male" ? "km-KH-PisethNeural" : "km-KH-SreymomNeural";
-  const audioPath = path.join(OUTPUT_DIR, `${crypto.randomUUID()}-khmer-tts.mp3`);
+  const audioPath = path.join(OUTPUT_DIR, crypto.randomUUID() + "-khmer-tts.mp3");
   try {
     let lastError;
     for (let attempt = 0; attempt < 4; attempt++) {
@@ -239,12 +255,7 @@ async function synthesizeKhmerSpeech(text, _voiceId, voiceType = "female") {
       if (waitForSlot) await wait(waitForSlot);
       lastEdgeTtsRequestAt = Date.now();
       try {
-        const tts = new EdgeTTS({
-          voice,
-          lang: "km-KH",
-          outputFormat: "audio-24khz-96kbitrate-mono-mp3",
-          timeout: 90000
-        });
+        const tts = new EdgeTTS({ voice, lang: "km-KH", outputFormat: "audio-24khz-96kbitrate-mono-mp3", timeout: 90000 });
         await tts.ttsPromise(cleanText, audioPath);
         const audio = await fs.promises.readFile(audioPath);
         if (!audio.length) throw new Error("Khmer TTS បានបង្កើតឯកសារសំឡេងទទេ។");
@@ -256,20 +267,19 @@ async function synthesizeKhmerSpeech(text, _voiceId, voiceType = "female") {
         const rateLimited = /429|too many requests|unexpected server response/i.test(message);
         if (!rateLimited || attempt === 3) break;
         const backoff = [8000, 20000, 45000][attempt];
-        console.warn(`Khmer TTS rate limited; retry ${attempt + 1}/3 after ${backoff}ms`);
+        console.warn("Khmer TTS rate limited; retry " + (attempt + 1) + "/3 after " + backoff + "ms");
         await wait(backoff);
       }
     }
     console.error("Microsoft Khmer TTS error:", lastError);
-    throw new Error(`សេវា Khmer TTS កំពុងកំណត់ចំនួនសំណើ។ សូមសាកល្បងម្ដងទៀតពេលក្រោយ។ (${lastError?.message || "TTS unavailable"})`);
+    throw new Error("សេវា Khmer TTS កំពុងកំណត់ចំនួនសំណើ។ សូមសាកល្បងម្ដងទៀតពេលក្រោយ។ (" + (lastError?.message || "TTS unavailable") + ")");
   } finally {
     safeUnlink(audioPath);
   }
 }
-
 async function getAudioDurationSeconds(audioPath) {
   const probe = await runFfmpeg(["-hide_banner", "-i", audioPath, "-f", "null", "-"], 60000);
-  const match = probe.match(/Duration:\\s*(\\d{2}):(\\d{2}):(\\d{2}\\.\\d+)/);
+  const match = probe.match(/Duration:\s*(\d{2}):(\d{2}):(\d{2}\.\d+)/);
   if (!match) throw new Error("មិនអាចអានរយៈពេលសំឡេង TTS បានទេ។");
   return Number(match[1]) * 3600 + Number(match[2]) * 60 + Number(match[3]);
 }
@@ -330,7 +340,7 @@ async function processVideoJob(jobId, inputVideoPath) {
       const segment = speakerSegments[i];
       const gender = segment.gender === "unknown" ? (job.voiceType === "male" ? "male" : "female") : segment.gender;
       // Generate each turn serially and schedule it after the previous TTS finishes.
-      const audioBuffer = await synthesizeKhmerSpeech(segment.text, null, gender);
+      const audioBuffer = await synthesizeKhmerSpeech(segment.text, job.voiceId || null, gender);
       const segmentPath = path.join(OUTPUT_DIR, jobId + "-segment-" + i + ".mp3");
       await fs.promises.writeFile(segmentPath, audioBuffer);
       segmentAudioPaths.push(segmentPath);
