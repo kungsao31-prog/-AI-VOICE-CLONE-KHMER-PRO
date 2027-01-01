@@ -6,6 +6,7 @@ import fs from "node:fs";
 import crypto from "node:crypto";
 import { spawn } from "node:child_process";
 import ffmpegPath from "ffmpeg-static";
+import { EdgeTTS } from "node-edge-tts";
 
 const app = express();
 const PORT = Number(process.env.PORT || 10000);
@@ -211,38 +212,30 @@ ${JSON.stringify({ segments: sourceSegments })}` }]
   return segments.sort((a, b) => a.start - b.start);
 }
 
-async function synthesizeKhmerSpeech(text, voiceId, voiceType = "female") {
-  if (!process.env.ELEVENLABS_API_KEY) {
-    throw new Error("សូមកំណត់ ELEVENLABS_API_KEY នៅ Render ជាមុនសិន។");
+async function synthesizeKhmerSpeech(text, _voiceId, voiceType = "female") {
+  const cleanText = String(text || "").trim().slice(0, 4500);
+  if (!cleanText || !isValidKhmerText(cleanText)) {
+    throw new Error("អត្ថបទសម្រាប់បង្កើតសំឡេងមិនមែនជាភាសាខ្មែរត្រឹមត្រូវទេ។");
   }
-  let targetVoiceId = String(voiceId || DEFAULT_VOICE_ID || "").trim();
-  // No manual Voice ID required: select matching gender from the account.
-  if (!targetVoiceId) targetVoiceId = await chooseAccountVoiceId(voiceType);
-
-  const trimmedText = text.slice(0, 4500);
-  const upstream = await fetch(
-    `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(targetVoiceId)}`,
-    {
-      method: "POST",
-      headers: {
-        "xi-api-key": process.env.ELEVENLABS_API_KEY,
-        "Content-Type": "application/json",
-        Accept: "audio/mpeg",
-      },
-      body: JSON.stringify({
-        text: trimmedText,
-        model_id: ELEVENLABS_MODEL,
-        language_code: "km",
-        voice_settings: { stability: 0.5, similarity_boost: 0.75 },
-      }),
-    }
-  );
-
-  if (!upstream.ok) {
-    const detail = await upstream.text();
-    throw new Error(detail.slice(0, 500) || "ElevenLabs TTS បរាជ័យ។");
+  const voice = voiceType === "male" ? "km-KH-PisethNeural" : "km-KH-SreymomNeural";
+  const audioPath = path.join(OUTPUT_DIR, `${crypto.randomUUID()}-khmer-tts.mp3`);
+  try {
+    const tts = new EdgeTTS({
+      voice,
+      lang: "km-KH",
+      outputFormat: "audio-24khz-96kbitrate-mono-mp3",
+      timeout: 60000
+    });
+    await tts.ttsPromise(cleanText, audioPath);
+    const audio = await fs.promises.readFile(audioPath);
+    if (!audio.length) throw new Error("Khmer TTS បានបង្កើតឯកសារសំឡេងទទេ។");
+    return audio;
+  } catch (error) {
+    console.error("Microsoft Khmer TTS error:", error);
+    throw new Error(`មិនអាចបង្កើតសំឡេង Khmer TTS (${voice}) បានទេ៖ ${error.message}`);
+  } finally {
+    safeUnlink(audioPath);
   }
-  return Buffer.from(await upstream.arrayBuffer());
 }
 
 async function processVideoJob(jobId, inputVideoPath) {
@@ -296,16 +289,11 @@ async function processVideoJob(jobId, inputVideoPath) {
     segmentAudioPaths = [];
     const filterParts = [];
     const mixInputs = [];
-    const speakerVoiceMap = new Map();
     for (let i = 0; i < speakerSegments.length; i++) {
       const segment = speakerSegments[i];
       const gender = segment.gender === "unknown" ? (job.voiceType === "male" ? "male" : "female") : segment.gender;
-      let voiceId = job.voiceMode === "clone" ? job.voiceId : speakerVoiceMap.get(segment.speaker);
-      if (!voiceId) {
-        voiceId = await chooseAccountVoiceId(gender);
-        speakerVoiceMap.set(segment.speaker, voiceId);
-      }
-      const audioBuffer = await synthesizeKhmerSpeech(segment.text, voiceId, gender);
+      // Always use native Khmer TTS; never pass an ElevenLabs/clone voice into video dubbing.
+      const audioBuffer = await synthesizeKhmerSpeech(segment.text, null, gender);
       const segmentPath = path.join(OUTPUT_DIR, `${jobId}-segment-${i}.mp3`);
       await fs.promises.writeFile(segmentPath, audioBuffer);
       segmentAudioPaths.push(segmentPath);
@@ -409,10 +397,10 @@ app.get("/health", (_req, res) => {
     uploadLimitMB: MAX_VIDEO_MB,
     geminiConfigured,
     elevenLabsConfigured,
-    defaultVoiceConfigured: Boolean(DEFAULT_VOICE_ID),
-    aiVoice2Configured: Boolean(AI_VOICE_2_ID),
+    ttsProvider: "Microsoft Edge Khmer Neural TTS",
+    ttsConfigured: true,
     ffmpegConfigured: ffmpegAvailable,
-    processingReady: ffmpegAvailable && geminiConfigured && elevenLabsConfigured,
+    processingReady: ffmpegAvailable && geminiConfigured,
   });
 });
 
