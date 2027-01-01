@@ -569,6 +569,19 @@ app.get("/api/jobs/:id", (req, res) => {
   res.json({ ok: true, job: publicJob });
 });
 
+// Serve the finished MP4 inline so the in-app video player can play and seek it.
+app.get("/api/jobs/:id/stream", (req, res) => {
+  const job = jobs.get(req.params.id);
+  if (!job) return res.status(404).json({ ok: false, error: "រកមិនឃើញការងារនេះទេ។" });
+  if (job.status !== "completed" || !job.outputPath || !fs.existsSync(job.outputPath)) {
+    return res.status(409).json({ ok: false, error: "វីដេអូមិនទាន់រួចរាល់សម្រាប់ចាក់មើលទេ។" });
+  }
+  const safeName = path.basename(job.originalName || "video.mp4", path.extname(job.originalName || ".mp4"));
+  res.type("mp4");
+  res.setHeader("Content-Disposition", `inline; filename="${safeName}-khmer.mp4"`);
+  res.sendFile(job.outputPath);
+});
+
 app.get("/api/jobs/:id/download", (req, res) => {
   const job = jobs.get(req.params.id);
   if (!job) return res.status(404).json({ ok: false, error: "រកមិនឃើញការងារនេះទេ។" });
