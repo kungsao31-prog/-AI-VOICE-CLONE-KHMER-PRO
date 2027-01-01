@@ -195,7 +195,52 @@ async function transcribeAndTranslateAudioToKhmer(audioPath, sourceLanguage = "a
   if (!translatedText) {
     throw new Error("Gemini មិនបានត្រឡប់អត្ថបទបកប្រែខ្មែរទេ។");
   }
-  return translatedText;
+
+  // Do not allow a Chinese/English transcript to pass as a completed Khmer translation.
+  const hasEnoughKhmer = (value) => {
+    const khmerCount = (value.match(/[\\u1780-\\u17FF]/g) || []).length;
+    const cjkCount = (value.match(/[\\u3400-\\u9FFF]/g) || []).length;
+    const visibleCount = (value.match(/[^\\s]/g) || []).length;
+    return khmerCount >= Math.max(8, Math.ceil(visibleCount * 0.15)) && khmerCount > cjkCount;
+  };
+
+  let finalKhmerText = translatedText;
+  if (!hasEnoughKhmer(finalKhmerText)) {
+    console.warn("Gemini audio response was not Khmer; running explicit text translation fallback.");
+    const fallbackResponse = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(GEMINI_MODEL)}:generateContent`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-goog-api-key": process.env.GEMINI_API_KEY,
+        },
+        body: JSON.stringify({
+          contents: [{
+            parts: [{
+              text: `Translate the following dialogue from Chinese (or its detected source language) into natural spoken Khmer. This is for dubbing a video. Translate every sentence faithfully; preserve names and intent. Do not repeat the source language. Return ONLY Khmer script. If any source words remain untranslated, translate them.\\n\\nSOURCE DIALOGUE:\\n${finalKhmerText}`,
+            }],
+          }],
+          generationConfig: { temperature: 0.2, maxOutputTokens: 8192 },
+        }),
+        signal: AbortSignal.timeout(180000),
+      }
+    );
+    const fallbackData = await fallbackResponse.json().catch(() => ({}));
+    if (!fallbackResponse.ok) {
+      throw new Error(fallbackData.error?.message || "Gemini មិនអាចបកប្រែអត្ថបទទៅជាខ្មែរបានទេ។");
+    }
+    finalKhmerText = fallbackData.candidates?.[0]?.content?.parts
+      ?.map((part) => part.text || "")
+      .join("")
+      .trim() || "";
+  }
+
+  if (!hasEnoughKhmer(finalKhmerText)) {
+    throw new Error("ការបកប្រែមិនបានជាភាសាខ្មែរត្រឹមត្រូវទេ។ ប្រព័ន្ធបានបញ្ឈប់ ដើម្បីកុំឱ្យបង្កើត MP4 ដែលនៅមានសំឡេងចិន។");
+  }
+  console.log("Khmer translation validated before TTS.");
+  return finalKhmerText;
 }
 
 async function synthesizeKhmerSpeech(text, voiceId, voiceType = "female") {
