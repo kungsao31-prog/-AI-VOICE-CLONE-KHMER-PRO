@@ -163,10 +163,9 @@ async function callGeminiJson(contents, label) {
 }
 function isValidKhmerText(value) {
   const text = String(value || "").trim();
-  const letters = (text.match(/[\u1780-\u17FF]/g) || []).length;
-  const latin = (text.match(/[A-Za-z]/g) || []).length;
-  const total = (text.match(/[\p{L}]/gu) || []).length;
-  return text.length >= 2 && letters >= 2 && total > 0 && letters / total >= 0.45 && latin <= Math.max(3, letters * 0.15);
+  const khmerLetters = (text.match(/[\u1780-\u17FF]/g) || []).length;
+  // Names, abbreviations and numbers may legitimately remain in Latin script.
+  return text.length >= 2 && khmerLetters >= 1;
 }
 
 async function transcribeAndDiarizeAudioToKhmer(audioPath, sourceLanguage = "auto") {
@@ -219,10 +218,16 @@ ${JSON.stringify({ segments: sourceSegments })}` }]
     gender: sourceSegments[i].gender,
     text: String(s.text || "").trim()
   }));
-  const invalidIndex = segments.findIndex(s => !isValidKhmerText(s.text));
-  if (invalidIndex >= 0) {
-    console.error("Khmer validation rejected segment", invalidIndex, JSON.stringify(segments[invalidIndex].text));
-    throw new Error("Gemini បកប្រែមិនបានជាអក្សរខ្មែរត្រឹមត្រូវទេ។ ប្រព័ន្ធបានបញ្ឈប់ ដើម្បីកុំឱ្យបង្កើត MP4 ដែលមានអត្ថបទ ឬសំឡេងខូច។ សូមសាកល្បងម្ដងទៀត ឬពិនិត្យភាសាដើម។");
+  // Repair failed lines individually instead of discarding the entire video job.
+  for (let i = 0; i < segments.length; i++) {
+    if (isValidKhmerText(segments[i].text)) continue;
+    const repaired = await callGeminiJson([{
+      parts: [{ text: `Translate this dialogue into natural spoken Khmer. Return JSON only: {"text":"Khmer translation"}. Keep personal names naturally; do not output explanations.
+Source dialogue: ${sourceSegments[i].sourceText}` }]
+    }], "single-segment Khmer repair");
+    const candidateText = String(repaired.text || "").trim();
+    if (isValidKhmerText(candidateText)) segments[i].text = candidateText;
+    else throw new Error("Gemini មិនអាចបកប្រែឃ្លាទី " + (i + 1) + " ជាភាសាខ្មែរបានទេ។ សូមសាកល្បងម្ដងទៀត។");
   }
   return segments.sort((a, b) => a.start - b.start);
 }
@@ -284,11 +289,15 @@ async function synthesizeKhmerSpeech(text, voiceId, voiceType = "female") {
   }
 }
 async function getAudioDurationSeconds(audioPath) {
+  // Some streamed TTS MP3 files do not expose a container Duration field.
   const probe = await runFfmpeg(["-hide_banner", "-i", audioPath, "-f", "null", "-"], 60000);
-  const match = probe.match(/Duration:\s*(\d{2}):(\d{2}):(\d{2}\.\d+)/);
-  if (!match) throw new Error("មិនអាចអានរយៈពេលសំឡេង TTS បានទេ។");
-  return Number(match[1]) * 3600 + Number(match[2]) * 60 + Number(match[3]);
+  const duration = probe.match(/Duration:\s*(\d{2}):(\d{2}):(\d{2}\.\d+)/);
+  if (duration) return Number(duration[1]) * 3600 + Number(duration[2]) * 60 + Number(duration[3]);
+  const progress = [...probe.matchAll(/time=(\d{2}):(\d{2}):(\d{2}\.\d+)/g)].pop();
+  if (progress) return Number(progress[1]) * 3600 + Number(progress[2]) * 60 + Number(progress[3]);
+  throw new Error("មិនអាចអានរយៈពេលសំឡេង TTS បានទេ។ ឯកសារសំឡេងអាចខូច ឬមិនពេញលេញ។");
 }
+
 async function processVideoJob(jobId, inputVideoPath) {
   const job = jobs.get(jobId);
   if (!job) return;
