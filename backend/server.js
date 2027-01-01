@@ -127,7 +127,7 @@ function runFfmpeg(args, timeoutMs = 120000) {
 
 async function callGeminiJson(contents, label) {
   const response = await fetch(
-    \`https://generativelanguage.googleapis.com/v1beta/models/\${encodeURIComponent(GEMINI_MODEL)}:generateContent\`,
+    `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(GEMINI_MODEL)}:generateContent`,
     {
       method: "POST",
       headers: { "Content-Type": "application/json", "x-goog-api-key": process.env.GEMINI_API_KEY },
@@ -139,10 +139,10 @@ async function callGeminiJson(contents, label) {
     }
   );
   const data = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(data.error?.message || \`Gemini \${label} failed.\`);
+  if (!response.ok) throw new Error(data.error?.message || `Gemini ${label} failed.`);
   const raw = data.candidates?.[0]?.content?.parts?.map(p => p.text || "").join("").trim() || "";
-  try { return JSON.parse(raw.replace(/^\s*\`\`\`(?:json)?\s*|\s*\`\`\`\s*$/g, "")); }
-  catch { throw new Error(\`Gemini returned invalid JSON during \${label}.\`); }
+  try { return JSON.parse(raw.replace(/^\s*```(?:json)?\s*|\s*```\s*$/g, "")); }
+  catch { throw new Error(`Gemini returned invalid JSON during ${label}.`); }
 }
 
 function isValidKhmerText(value) {
@@ -156,11 +156,11 @@ function isValidKhmerText(value) {
 async function transcribeAndDiarizeAudioToKhmer(audioPath, sourceLanguage = "auto") {
   if (!process.env.GEMINI_API_KEY) throw new Error("សូមកំណត់ GEMINI_API_KEY នៅ Render ជាមុនសិន។");
   const audioBuffer = await fs.promises.readFile(audioPath);
-  const langHint = sourceLanguage && sourceLanguage !== "auto" ? \`The source language is \${sourceLanguage}.\` : "Detect the spoken language automatically.";
+  const langHint = sourceLanguage && sourceLanguage !== "auto" ? `The source language is ${sourceLanguage}.` : "Detect the spoken language automatically.";
   // First pass: transcribe the actual source speech. Do not ask the audio model to translate yet.
   const transcript = await callGeminiJson([{
     parts: [
-      { text: \`Listen carefully to this audio. \${langHint}
+      { text: `Listen carefully to this audio. ${langHint}
 Transcribe the spoken dialogue in its ORIGINAL language, not Khmer. Identify speakers and approximate timestamps.
 Return only JSON:
 {"segments":[{"start":0.0,"end":2.5,"speaker":"speaker_1","gender":"female","sourceText":"exact words spoken"}]}
@@ -169,7 +169,7 @@ Rules:
 - Keep speaker IDs consistent. gender must be male, female, or unknown.
 - Split at speaker changes and sentence boundaries.
 - Exclude music and sound effects. Do not summarize.
-- Return an empty array only when there is no speech.\` },
+- Return an empty array only when there is no speech.` },
       { inlineData: { mimeType: "audio/mp3", data: audioBuffer.toString("base64") } }
     ]
   }], "audio transcription");
@@ -177,7 +177,7 @@ Rules:
   const sourceSegments = transcript.segments.map((s, i) => ({
     start: Math.max(0, Number(s.start) || 0),
     end: Math.max(0, Number(s.end) || 0),
-    speaker: String(s.speaker || \`speaker_\${i + 1}\`),
+    speaker: String(s.speaker || `speaker_${i + 1}`),
     gender: ["male", "female"].includes(String(s.gender).toLowerCase()) ? String(s.gender).toLowerCase() : "unknown",
     sourceText: String(s.sourceText || s.text || "").trim()
   })).filter(s => s.sourceText && s.end > s.start).slice(0, 80);
@@ -185,12 +185,12 @@ Rules:
 
   // Second pass: translate source transcript text into Khmer as a text-only task.
   const translated = await callGeminiJson([{
-    parts: [{ text: \`Translate each sourceText value into natural, faithful spoken Khmer.
+    parts: [{ text: `Translate each sourceText value into natural, faithful spoken Khmer.
 Return only JSON with the same number of segments and preserve start, end, speaker and gender exactly:
 {"segments":[{"start":0.0,"end":2.5,"speaker":"speaker_1","gender":"female","text":"អត្ថបទខ្មែរ"}]}
 Do not transliterate the source language. Do not output Chinese, English, phonetic gibberish, explanations or summaries. Every text value must be written in Khmer script. Preserve names and meaning.
 Input:
-\${JSON.stringify({ segments: sourceSegments })}\` }]
+${JSON.stringify({ segments: sourceSegments })}` }]
   }], "Khmer text translation");
 
   if (!Array.isArray(translated.segments) || translated.segments.length !== sourceSegments.length) {
