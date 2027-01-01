@@ -17,6 +17,32 @@ const ELEVENLABS_MODEL = process.env.ELEVENLABS_MODEL || "eleven_v4";
 const DEFAULT_VOICE_ID = process.env.ELEVENLABS_DEFAULT_VOICE_ID || "";
 const AI_VOICE_2_ID = process.env.ELEVENLABS_AI_VOICE_2_ID || "";
 
+// Cache account voices for automatic male/female voice selection.
+let elevenVoicesCache = { expiresAt: 0, voices: [] };
+async function getElevenLabsVoices() {
+  if (elevenVoicesCache.expiresAt > Date.now() && elevenVoicesCache.voices.length) return elevenVoicesCache.voices;
+  const response = await fetch("https://api.elevenlabs.io/v1/voices", {
+    headers: { "xi-api-key": process.env.ELEVENLABS_API_KEY },
+    signal: AbortSignal.timeout(30000),
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(data.detail?.message || "មិនអាចទាញយកបញ្ជីសំឡេងពី ElevenLabs បានទេ។");
+  const voices = Array.isArray(data.voices) ? data.voices : [];
+  if (!voices.length) throw new Error("គណនី ElevenLabs មិនទាន់មានសំឡេងដែលអាចប្រើបានទេ។");
+  elevenVoicesCache = { expiresAt: Date.now() + 10 * 60 * 1000, voices };
+  return voices;
+}
+async function chooseAccountVoiceId(voiceType = "female") {
+  const voices = await getElevenLabsVoices();
+  const wanted = voiceType === "male" ? "male" : "female";
+  const chosen = voices.find(v => String(v.labels?.gender || "").toLowerCase() === wanted)
+    || voices.find(v => String(v.labels?.gender || "").toLowerCase() === "neutral")
+    || voices[0];
+  const id = String(chosen?.voice_id || "").trim();
+  if (!id) throw new Error("មិនអាចជ្រើស Voice ID ពីគណនី ElevenLabs បានទេ។");
+  return id;
+}
+
 fs.mkdirSync(UPLOAD_DIR, { recursive: true });
 fs.mkdirSync(OUTPUT_DIR, { recursive: true });
 
@@ -177,25 +203,8 @@ async function synthesizeKhmerSpeech(text, voiceId, voiceType = "female") {
     throw new Error("សូមកំណត់ ELEVENLABS_API_KEY នៅ Render ជាមុនសិន។");
   }
   let targetVoiceId = String(voiceId || DEFAULT_VOICE_ID || "").trim();
-
-  // If no default voice ID is configured, choose an available voice from this ElevenLabs account.
-  if (!targetVoiceId) {
-    const voicesResponse = await fetch("https://api.elevenlabs.io/v1/voices", {
-      headers: { "xi-api-key": process.env.ELEVENLABS_API_KEY },
-    });
-    const voicesData = await voicesResponse.json().catch(() => ({}));
-    if (!voicesResponse.ok) {
-      throw new Error(voicesData.detail?.message || "មិនអាចទាញយកបញ្ជីសំឡេងពី ElevenLabs បានទេ។");
-    }
-    const voices = Array.isArray(voicesData.voices) ? voicesData.voices : [];
-    const wantedGender = voiceType === "male" ? "male" : "female";
-    const matching = voices.find((voice) => String(voice.labels?.gender || "").toLowerCase() === wantedGender);
-    const chosen = matching || voices[0];
-    targetVoiceId = String(chosen?.voice_id || "").trim();
-    if (!targetVoiceId) {
-      throw new Error("គណនី ElevenLabs មិនទាន់មានសំឡេងដែលអាចប្រើបានទេ។ សូមបន្ថែមសំឡេងមួយក្នុងគណនី ElevenLabs។");
-    }
-  }
+  // No manual Voice ID required: select matching gender from the account.
+  if (!targetVoiceId) targetVoiceId = await chooseAccountVoiceId(voiceType);
 
   const trimmedText = text.slice(0, 4500);
   const upstream = await fetch(
