@@ -51,7 +51,18 @@ app.innerHTML = `
         <p>កុំប្រើសំឡេងអ្នកដទៃដោយគ្មានការយល់ព្រម។</p>
         <label class="field-label" for="voice-sample">ឯកសារសំឡេងគំរូរបស់ម្ចាស់សំឡេង</label>
         <input id="voice-sample" class="text-input" type="file" accept="audio/*" />
-        <p class="hint">ផ្ទុកសំឡេងដែលអ្នកមានសិទ្ធិប្រើ ដើម្បីបង្កើត Voice Clone។</p>
+        <p class="hint">ផ្ទុកសំឡេងដែលអ្នកមានសិទ្ធិប្រើ ឬថតសំឡេងម្ចាស់សំឡេងផ្ទាល់ ដើម្បីបង្កើត Voice Clone។</p>
+        <div class="voice-recorder">
+          <b>ថតសំឡេងម្ចាស់សំឡេង</b>
+          <p class="hint">សូមឱ្យម្ចាស់សំឡេងអានអត្ថបទធម្មតា ក្នុងកន្លែងស្ងាត់ និងនិយាយច្បាស់ៗ។</p>
+          <div class="record-actions">
+            <button id="record-start" type="button" class="record-button">● ចាប់ផ្តើមថត</button>
+            <button id="record-stop" type="button" class="record-button stop" disabled>■ បញ្ឈប់ការថត</button>
+          </div>
+          <p id="record-status" class="hint" aria-live="polite">មិនទាន់មានការថតសំឡេងទេ។</p>
+          <audio id="record-preview" class="record-preview hidden" controls></audio>
+          <button id="record-clear" type="button" class="record-clear hidden">លុបសំឡេងដែលបានថត</button>
+        </div>
       </div>
       <div class="field-row">
         <label for="voice">ប្រភេទសំឡេងខ្មែរ</label>
@@ -101,6 +112,15 @@ const humanVoice = document.querySelector("#human-voice");
 const consentWrap = document.querySelector("#consent-wrap");
 const consentInput = document.querySelector("#consent");
 const voiceSampleInput = document.querySelector("#voice-sample");
+const recordStartButton = document.querySelector("#record-start");
+const recordStopButton = document.querySelector("#record-stop");
+const recordStatus = document.querySelector("#record-status");
+const recordPreview = document.querySelector("#record-preview");
+const recordClearButton = document.querySelector("#record-clear");
+let recordedVoiceBlob = null;
+let recordedVoiceUrl = null;
+let voiceRecorder = null;
+let voiceRecordChunks = [];
 let authorizedVoiceId = "";
 const errorBox = document.querySelector("#error");
 const progressWrap = document.querySelector("#progress-wrap");
@@ -226,6 +246,66 @@ videoPreview.addEventListener("error", () => {
 }));
 consentInput.addEventListener("change", updateReady);
 
+// Record a voice sample locally; it is uploaded only when the user starts cloning.
+recordStartButton.addEventListener("click", async () => {
+  try {
+    if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) {
+      throw new Error("ទូរស័ព្ទ ឬ Browser នេះមិនគាំទ្រការថតសំឡេងទេ។ សូមប្រើការផ្ទុកឯកសារសំឡេងជំនួស។");
+    }
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
+    const mimeType = ["audio/webm;codecs=opus", "audio/webm", "audio/mp4"].find((type) => MediaRecorder.isTypeSupported(type));
+    voiceRecorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
+    voiceRecordChunks = [];
+    voiceRecorder.ondataavailable = (event) => {
+      if (event.data?.size) voiceRecordChunks.push(event.data);
+    };
+    voiceRecorder.onstop = () => {
+      recordedVoiceBlob = new Blob(voiceRecordChunks, { type: voiceRecorder.mimeType || "audio/webm" });
+      stream.getTracks().forEach((track) => track.stop());
+      if (recordedVoiceUrl) URL.revokeObjectURL(recordedVoiceUrl);
+      recordedVoiceUrl = URL.createObjectURL(recordedVoiceBlob);
+      recordPreview.src = recordedVoiceUrl;
+      recordPreview.classList.remove("hidden");
+      recordClearButton.classList.remove("hidden");
+      recordStatus.textContent = "បានថតរួចរាល់ · " + (recordedVoiceBlob.size / 1024).toFixed(0) + " KB។ អ្នកអាចចាក់ស្តាប់មុនប្រើបាន។";
+      voiceSampleInput.value = "";
+      updateReady();
+    };
+    voiceRecorder.start(500);
+    recordStartButton.disabled = true;
+    recordStopButton.disabled = false;
+    recordStatus.textContent = "កំពុងថតសំឡេង… សូមនិយាយឱ្យច្បាស់ និងកុំឱ្យមានសំឡេងរំខាន។";
+  } catch (error) {
+    showError(error.message || "មិនអាចចាប់ផ្តើមថតសំឡេងបានទេ។ សូមអនុញ្ញាតឱ្យប្រើ Microphone។");
+  }
+});
+recordStopButton.addEventListener("click", () => {
+  if (voiceRecorder && voiceRecorder.state !== "inactive") voiceRecorder.stop();
+  recordStartButton.disabled = false;
+  recordStopButton.disabled = true;
+});
+recordClearButton.addEventListener("click", () => {
+  recordedVoiceBlob = null;
+  if (recordedVoiceUrl) URL.revokeObjectURL(recordedVoiceUrl);
+  recordedVoiceUrl = null;
+  recordPreview.pause();
+  recordPreview.removeAttribute("src");
+  recordPreview.classList.add("hidden");
+  recordClearButton.classList.add("hidden");
+  recordStatus.textContent = "បានលុបសំឡេងដែលបានថត។";
+  updateReady();
+});
+voiceSampleInput.addEventListener("change", () => {
+  if (voiceSampleInput.files?.[0]) {
+    recordedVoiceBlob = null;
+    if (recordedVoiceUrl) URL.revokeObjectURL(recordedVoiceUrl);
+    recordedVoiceUrl = null;
+    recordPreview.classList.add("hidden");
+    recordClearButton.classList.add("hidden");
+    recordStatus.textContent = "បានជ្រើសរើសឯកសារសំឡេង: " + voiceSampleInput.files[0].name;
+  }
+});
+
 async function pollJob(backend, jobId) {
   try {
     const res = await fetch(`${backend}/api/jobs/${encodeURIComponent(jobId)}`);
@@ -291,8 +371,8 @@ startButton.addEventListener("click", async () => {
     showError("សូមបញ្ជាក់ការអនុញ្ញាតពីម្ចាស់សំឡេងជាមុន។");
     return;
   }
-  if (humanEnabled() && !voiceSampleInput.files?.[0] && !authorizedVoiceId) {
-    showError("សូមជ្រើសរើសសំឡេងគំរូដែលមានការអនុញ្ញាតជាមុនសិន។");
+  if (humanEnabled() && !voiceSampleInput.files?.[0] && !recordedVoiceBlob && !authorizedVoiceId) {
+    showError("សូមផ្ទុកឯកសារសំឡេង ឬថតសំឡេងម្ចាស់សំឡេងដែលមានការអនុញ្ញាតជាមុនសិន។");
     return;
   }
 
@@ -309,7 +389,12 @@ startButton.addEventListener("click", async () => {
     try {
       setProgress(3, "កំពុងបង្កើត Human Voice Clone…");
       const cloneData = new FormData();
-      cloneData.append("sample", voiceSampleInput.files[0]);
+      const sampleFile = voiceSampleInput.files?.[0] || new File(
+        [recordedVoiceBlob],
+        "authorized-voice-recording.webm",
+        { type: recordedVoiceBlob.type || "audio/webm" }
+      );
+      cloneData.append("sample", sampleFile);
       cloneData.append("name", "Authorized Khmer Voice");
       cloneData.append("voiceConsent", "true");
       const cloneResponse = await fetch(backend + "/api/voices/clone", { method: "POST", body: cloneData });
