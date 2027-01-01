@@ -575,15 +575,13 @@ app.post("/api/jobs", (req, res) => {
       safeUnlink(req.file.path);
       return res.status(400).json({ ok: false, error: "សូមបង្កើត Human Voice Clone ដោយផ្ទុកសំឡេងគំរូជាមុនសិន។" });
     }
-    if (useAiVoice2 && !AI_VOICE_2_ID) {
-      safeUnlink(req.file.path);
-      return res.status(503).json({ ok: false, error: "AI Voice 2 មិនទាន់បានកំណត់ ELEVENLABS_AI_VOICE_2_ID នៅ Render ទេ។" });
-    }
-
-    const voiceMode = useHumanVoice ? "clone" : useAiVoice2 ? "ai2" : "ai1";
+    // AI Voice 2 is optional. If it has no dedicated voice ID yet, fall back
+    // to the account's default/auto-selected voice instead of rejecting the upload.
+    const aiVoice2Fallback = useAiVoice2 && !AI_VOICE_2_ID;
+    const voiceMode = useHumanVoice ? "clone" : useAiVoice2 ? (aiVoice2Fallback ? "ai1_fallback" : "ai2") : "ai1";
     const selectedVoiceId = useHumanVoice
       ? requestedVoiceId
-      : useAiVoice2
+      : useAiVoice2 && !aiVoice2Fallback
         ? AI_VOICE_2_ID
         : DEFAULT_VOICE_ID;
     const jobId = crypto.randomUUID();
@@ -591,7 +589,9 @@ app.post("/api/jobs", (req, res) => {
       id: jobId,
       status: "queued",
       progress: 5,
-      message: "បានទទួលវីដេអូ កំពុងចាប់ផ្ដើមដំណើរការ...",
+      message: aiVoice2Fallback
+        ? "បានទទួលវីដេអូ។ AI Voice 2 មិនទាន់កំណត់ ដូច្នេះកំពុងប្រើសំឡេង AI លំនាំដើមជំនួស។"
+        : "បានទទួលវីដេអូ កំពុងចាប់ផ្ដើមដំណើរការ...",
       originalName: req.file.originalname,
       sizeBytes: req.file.size,
       sourceLanguage: req.body.sourceLanguage || "auto",
