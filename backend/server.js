@@ -218,7 +218,7 @@ async function processVideoJob(jobId, inputVideoPath) {
     job.status = "extracting_audio";
     job.progress = 15;
     job.message = "កំពុងដកសំឡេងចេញពីវីដេអូ...";
-    await runFfmpeg([
+    const sourceProbe = await runFfmpeg([
       "-y",
       "-hide_banner",
       "-i",
@@ -232,6 +232,10 @@ async function processVideoJob(jobId, inputVideoPath) {
       "64k",
       extractedAudioPath,
     ]);
+    const durationMatch = sourceProbe.match(/Duration:\\s*(\\d{2}):(\\d{2}):(\\d{2}\\.\\d+)/);
+    const sourceDuration = durationMatch
+      ? (Number(durationMatch[1]) * 3600 + Number(durationMatch[2]) * 60 + Number(durationMatch[3])).toFixed(3)
+      : null;
 
     // 2. ស្ដាប់ និងបកប្រែជាភាសាខ្មែរដោយ Gemini
     job.status = "translating";
@@ -256,49 +260,38 @@ async function processVideoJob(jobId, inputVideoPath) {
     job.message = "កំពុងផលិតវីដេអូ MP4...";
 
     if (job.replaceOriginalAudio) {
-      await runFfmpeg([
-        "-y",
-        "-hide_banner",
-        "-i",
-        inputVideoPath,
-        "-i",
-        dubbedAudioPath,
-        "-map",
-        "0:v:0",
-        "-map",
-        "1:a:0",
-        "-c:v",
-        "copy",
-        "-c:a",
-        "aac",
-        "-b:a",
-        "128k",
-        "-shortest",
-        outputVideoPath,
-      ]);
+      const renderArgs = [
+        "-y", "-hide_banner",
+        "-i", inputVideoPath,
+        "-i", dubbedAudioPath,
+        "-map", "0:v:0",
+        "-map", "1:a:0",
+        "-c:v", "copy",
+        "-c:a", "aac",
+        "-b:a", "128k",
+        "-af", "apad",
+        "-movflags", "+faststart",
+      ];
+      if (sourceDuration) renderArgs.push("-t", sourceDuration);
+      renderArgs.push(outputVideoPath);
+      await runFfmpeg(renderArgs, 10 * 60 * 1000);
     } else {
-      await runFfmpeg([
-        "-y",
-        "-hide_banner",
-        "-i",
-        inputVideoPath,
-        "-i",
-        dubbedAudioPath,
+      const renderArgs = [
+        "-y", "-hide_banner",
+        "-i", inputVideoPath,
+        "-i", dubbedAudioPath,
         "-filter_complex",
-        "[0:a]volume=0.25[a0];[1:a]volume=1.0[a1];[a0][a1]amix=inputs=2:duration=first:dropout_transition=2[aout]",
-        "-map",
-        "0:v:0",
-        "-map",
-        "[aout]",
-        "-c:v",
-        "copy",
-        "-c:a",
-        "aac",
-        "-b:a",
-        "128k",
-        "-shortest",
-        outputVideoPath,
-      ]);
+        "[0:a]volume=0.25[a0];[1:a]apad,volume=1.0[a1];[a0][a1]amix=inputs=2:duration=first:dropout_transition=2[aout]",
+        "-map", "0:v:0",
+        "-map", "[aout]",
+        "-c:v", "copy",
+        "-c:a", "aac",
+        "-b:a", "128k",
+        "-movflags", "+faststart",
+      ];
+      if (sourceDuration) renderArgs.push("-t", sourceDuration);
+      renderArgs.push(outputVideoPath);
+      await runFfmpeg(renderArgs, 10 * 60 * 1000);
     }
 
     job.status = "completed";
