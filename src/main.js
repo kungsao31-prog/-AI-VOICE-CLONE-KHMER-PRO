@@ -239,7 +239,11 @@ async function pollJob(backend, jobId) {
       startButton.disabled = false;
       setProgress(100, "រួចរាល់!");
       const downloadUrl = `${backend}${job.downloadUrl || `/api/jobs/${jobId}/download`}`;
-      outputPreview.src = downloadUrl;
+      const streamUrl = `${backend}/api/jobs/${encodeURIComponent(jobId)}/stream`;
+      outputPreview.pause();
+      outputPreview.removeAttribute("src");
+      outputPreview.load();
+      outputPreview.src = streamUrl;
       outputPreview.load();
       downloadOutput.href = downloadUrl;
       outputWrap.classList.remove("hidden");
