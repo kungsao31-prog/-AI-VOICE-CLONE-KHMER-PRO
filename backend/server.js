@@ -12,7 +12,7 @@ const PORT = Number(process.env.PORT || 10000);
 const MAX_VIDEO_MB = Math.max(1, Number(process.env.MAX_VIDEO_MB || 500));
 const UPLOAD_DIR = process.env.UPLOAD_DIR || "/tmp/ai-voice-clone-khmer-pro/uploads";
 const OUTPUT_DIR = process.env.OUTPUT_DIR || "/tmp/ai-voice-clone-khmer-pro/outputs";
-const GEMINI_MODEL = process.env.GEMINI_MODEL || "gemini-2.5-flash";
+const GEMINI_MODEL = process.env.GEMINI_MODEL || "gemini-3.8-flash";
 const ELEVENLABS_MODEL = process.env.ELEVENLABS_MODEL || "eleven_v4";
 const DEFAULT_VOICE_ID = process.env.ELEVENLABS_DEFAULT_VOICE_ID || "";
 const AI_VOICE_2_ID = process.env.ELEVENLABS_AI_VOICE_2_ID || "";
@@ -585,7 +585,10 @@ app.post("/api/jobs", (req, res) => {
       sourceLanguage: req.body.sourceLanguage || "auto",
       targetLanguage: "km",
       voiceMode,
-      voiceId: selectedVoiceId,\n      useAiVoice1,\n      useAiVoice2,\n      useHumanVoice,
+      voiceId: selectedVoiceId,
+      useAiVoice1,
+      useAiVoice2,
+      useHumanVoice,
       voiceType: req.body.voiceType === "male" ? "male" : "female",
       voiceConsent: req.body.voiceConsent === "true",
       translateOnScreenText: req.body.translateOnScreenText === "true",
