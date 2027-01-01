@@ -61,7 +61,7 @@ app.innerHTML = `
     <section class="panel">
       <div class="section-head"><div><span class="step">03</span><h2>ដំណើរការ</h2></div></div>
       <label class="field-label" for="backend">Backend URL</label>
-      <input id="backend" class="text-input" type="url" placeholder="https://your-new-backend.onrender.com" />
+      <input id="backend" class="text-input" type="url" value="https://ai-voice-clone-khmer-pro-api.onrender.com" placeholder="https://your-new-backend.onrender.com" />
       <p class="hint">បញ្ចូល URL Backend ថ្មីរបស់កម្មវិធីនេះ។ កុំប្រើ URL របស់កម្មវិធីចាស់។</p>
       <button id="start" class="primary" disabled>ចាប់ផ្តើមដំណើរការ <span>→</span></button>
       <div id="progress-wrap" class="progress-wrap hidden">
