@@ -198,9 +198,9 @@ async function transcribeAndTranslateAudioToKhmer(audioPath, sourceLanguage = "a
 
   // Do not allow a Chinese/English transcript to pass as a completed Khmer translation.
   const hasEnoughKhmer = (value) => {
-    const khmerCount = (value.match(/[\\u1780-\\u17FF]/g) || []).length;
-    const cjkCount = (value.match(/[\\u3400-\\u9FFF]/g) || []).length;
-    const visibleCount = (value.match(/[^\\s]/g) || []).length;
+    const khmerCount = (value.match(/[\u1780-\u17FF]/g) || []).length;
+    const cjkCount = (value.match(/[\u3400-\u9FFF]/g) || []).length;
+    const visibleCount = (value.match(/[^\s]/g) || []).length;
     return khmerCount >= Math.max(8, Math.ceil(visibleCount * 0.15)) && khmerCount > cjkCount;
   };
 
