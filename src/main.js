@@ -22,7 +22,7 @@ app.innerHTML = `
         <span class="upload-icon">↑</span>
         <strong id="file-label">ចុចទីនេះដើម្បីជ្រើសរើសវីដេអូ</strong>
         <small id="file-meta">ឯកសារវីដេអូពីទូរស័ព្ទរបស់អ្នក</small>
-        <input id="video" type="file" accept="video/mp4,video/quicktime,video/x-matroska,video/*" />
+        <input id="video" type="file" accept="video/*,.mp4,.m4v,.mov,.mkv,.webm,.3gp" aria-label="ជ្រើសរើសវីដេអូពីទូរស័ព្ទ" />
       </label>
       <div id="video-preview-wrap" class="video-preview-wrap hidden">
         <video id="video-preview" controls playsinline preload="metadata"></video>
@@ -167,28 +167,39 @@ function isSupportedVideoFile(file) {
 function showPreviewMessage(message) {
   if (selectedFile) fileMeta.textContent = (selectedFile.size / 1048576).toFixed(1) + " MB · " + message;
 }
-videoInput.addEventListener("change", () => {
+function handleVideoSelection() {
   const file = videoInput.files?.[0] || null;
-  if (!file) { clearSelectedVideo(); return; }
+  if (!file) return;
   if (!isSupportedVideoFile(file)) {
     clearSelectedVideo();
-    showError("សូមជ្រើសរើសឯកសារវីដេអូ MP4, MOV ឬ MKV។");
+    showError("សូមជ្រើសរើសឯកសារវីដេអូ MP4, MOV, MKV ឬ WebM។");
     return;
   }
+
+  hideError();
+  stopPolling();
+  resetOutput();
   selectedFile = file;
+
   if (previewUrl) URL.revokeObjectURL(previewUrl);
   previewUrl = URL.createObjectURL(file);
-  downloadOriginal.href = previewUrl;
-  downloadOriginal.download = file.name || "original-video";
+
+  // បង្ហាញប្រអប់ Preview មុនពេលរង់ចាំ metadata ដើម្បីឱ្យអ្នកប្រើឃើញថាឯកសារត្រូវបានជ្រើសរើស។
+  previewWrap.classList.remove("hidden");
+  fileLabel.textContent = file.name || "វីដេអូដែលបានជ្រើសរើស";
+  fileMeta.textContent = (file.size / 1048576).toFixed(1) + " MB · បានជ្រើសរើសរួចរាល់";
   videoPreview.pause();
+  videoPreview.removeAttribute("src");
+  videoPreview.load();
   videoPreview.src = previewUrl;
   videoPreview.load();
-  previewWrap.classList.remove("hidden");
-  fileLabel.textContent = selectedFile.name || "វីដេអូដែលបានជ្រើសរើស";
-  showPreviewMessage("កំពុងរៀបចំសម្រាប់ចាក់មើល…");
-  hideError();
+
+  downloadOriginal.href = previewUrl;
+  downloadOriginal.download = file.name || "original-video";
   updateReady();
-});
+}
+videoInput.addEventListener("change", handleVideoSelection);
+videoInput.addEventListener("input", handleVideoSelection);
 clearVideoButton.addEventListener("click", clearSelectedVideo);
 videoPreview.addEventListener("loadedmetadata", () => {
   if (selectedFile) showPreviewMessage("បានបើកវីដេអូ · ចុច Play ដើម្បីចាក់មើល");
