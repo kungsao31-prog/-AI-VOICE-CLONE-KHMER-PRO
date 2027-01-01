@@ -110,38 +110,55 @@ async function transcribeAndTranslateAudioToKhmer(audioPath, sourceLanguage = "a
       ? `The source language is ${sourceLanguage}.`
       : "Auto-detect the source language.";
 
-  const response = await fetch(
-    `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
-      GEMINI_MODEL
-    )}:generateContent`,
-    {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "x-goog-api-key": process.env.GEMINI_API_KEY,
-      },
-      body: JSON.stringify({
-        contents: [
+  const requestBody = {
+    contents: [
+      {
+        parts: [
           {
-            parts: [
-              {
-                text: `Listen to this audio carefully. ${langHint} Transcribe the spoken dialogue and translate it directly into natural, fluent Khmer suitable for voice dubbing. Return ONLY the Khmer translated script without explanations or timestamps.`,
-              },
-              {
-                inlineData: {
-                  mimeType: "audio/mp3",
-                  data: base64Audio,
-                },
-              },
-            ],
+            text: `Listen to this audio carefully. ${langHint} Transcribe the spoken dialogue and translate it directly into natural, fluent Khmer suitable for voice dubbing. Return ONLY the Khmer translated script without explanations or timestamps.`,
+          },
+          {
+            inlineData: {
+              mimeType: "audio/mp3",
+              data: base64Audio,
+            },
           },
         ],
-      }),
-    }
-  );
+      },
+    ],
+  };
 
-  const data = await response.json();
-  if (!response.ok) {
+  // Retry temporary Gemini capacity/rate-limit errors instead of failing the video job immediately.
+  let response;
+  let data = {};
+  for (let attempt = 1; attempt <= 3; attempt += 1) {
+    response = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+        GEMINI_MODEL
+      )}:generateContent`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-goog-api-key": process.env.GEMINI_API_KEY,
+        },
+        body: JSON.stringify(requestBody),
+        signal: AbortSignal.timeout(180000),
+      }
+    );
+    data = await response.json().catch(() => ({}));
+    const temporaryFailure =
+      response.status === 429 ||
+      response.status === 500 ||
+      response.status === 502 ||
+      response.status === 503 ||
+      response.status === 504;
+    if (response.ok || !temporaryFailure || attempt === 3) break;
+    console.warn(`Gemini temporary error (${response.status}); retry ${attempt}/3`);
+    await new Promise((resolve) => setTimeout(resolve, attempt * 5000));
+  }
+
+  if (!response?.ok) {
     throw new Error(data.error?.message || "Gemini មិនអាចបកប្រែសំឡេងបានទេ។");
   }
   const translatedText = data.candidates?.[0]?.content?.parts
