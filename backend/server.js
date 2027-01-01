@@ -15,6 +15,7 @@ const OUTPUT_DIR = process.env.OUTPUT_DIR || "/tmp/ai-voice-clone-khmer-pro/outp
 const GEMINI_MODEL = process.env.GEMINI_MODEL || "gemini-2.5-flash";
 const ELEVENLABS_MODEL = process.env.ELEVENLABS_MODEL || "eleven_v4";
 const DEFAULT_VOICE_ID = process.env.ELEVENLABS_DEFAULT_VOICE_ID || "";
+const AI_VOICE_2_ID = process.env.ELEVENLABS_AI_VOICE_2_ID || "";
 
 fs.mkdirSync(UPLOAD_DIR, { recursive: true });
 fs.mkdirSync(OUTPUT_DIR, { recursive: true });
@@ -348,7 +349,7 @@ app.get("/health", (_req, res) => {
     uploadLimitMB: MAX_VIDEO_MB,
     geminiConfigured,
     elevenLabsConfigured,
-    defaultVoiceConfigured: Boolean(DEFAULT_VOICE_ID),
+    defaultVoiceConfigured: Boolean(DEFAULT_VOICE_ID),\n    aiVoice2Configured: Boolean(AI_VOICE_2_ID),
     ffmpegConfigured: ffmpegAvailable,
     processingReady: ffmpegAvailable && geminiConfigured && elevenLabsConfigured,
   });
@@ -544,10 +545,37 @@ app.post("/api/jobs", (req, res) => {
     }
     if (!req.file) return res.status(400).json({ ok: false, error: "សូមភ្ជាប់ឯកសារវីដេអូ។" });
 
-    const voiceMode = req.body.voiceMode === "clone" ? "clone" : "ai";
-    if (voiceMode === "clone" && req.body.voiceConsent !== "true") {
+    const useAiVoice1 = req.body.useAiVoice1 === "true";
+    const useAiVoice2 = req.body.useAiVoice2 === "true";
+    const useHumanVoice = req.body.useHumanVoice === "true";
+    const enabledVoiceCount = [useAiVoice1, useAiVoice2, useHumanVoice].filter(Boolean).length;
+    if (enabledVoiceCount !== 1) {
+      safeUnlink(req.file.path);
+      return res.status(400).json({ ok: false, error: "សូមបើកជម្រើសសំឡេងតែមួយប៉ុណ្ណោះ៖ AI Voice 1, AI Voice 2 ឬ Human Voice Clone។" });
+    }
+    if (useHumanVoice && req.body.voiceConsent !== "true") {
       safeUnlink(req.file.path);
       return res.status(403).json({ ok: false, error: "ត្រូវមានការយល់ព្រមពីម្ចាស់សំឡេងជាមុនសិន។" });
+    }
+    const requestedVoiceId = String(req.body.voiceId || "").trim();
+    if (useHumanVoice && !requestedVoiceId) {
+      safeUnlink(req.file.path);
+      return res.status(400).json({ ok: false, error: "សូមបង្កើត Human Voice Clone ដោយផ្ទុកសំឡេងគំរូជាមុនសិន។" });
+    }
+    if (useAiVoice2 && !AI_VOICE_2_ID) {
+      safeUnlink(req.file.path);
+      return res.status(503).json({ ok: false, error: "AI Voice 2 មិនទាន់បានកំណត់ ELEVENLABS_AI_VOICE_2_ID នៅ Render ទេ។" });
+    }
+
+    const voiceMode = useHumanVoice ? "clone" : useAiVoice2 ? "ai2" : "ai1";
+    const selectedVoiceId = useHumanVoice
+      ? requestedVoiceId
+      : useAiVoice2
+        ? AI_VOICE_2_ID
+        : DEFAULT_VOICE_ID;
+    if (!selectedVoiceId && !useHumanVoice) {
+      safeUnlink(req.file.path);
+      return res.status(503).json({ ok: false, error: "មិនទាន់កំណត់សំឡេង AI នៅ Render ទេ។" });
     }
 
     const jobId = crypto.randomUUID();
@@ -561,7 +589,7 @@ app.post("/api/jobs", (req, res) => {
       sourceLanguage: req.body.sourceLanguage || "auto",
       targetLanguage: "km",
       voiceMode,
-      voiceId: String(req.body.voiceId || "").trim() || DEFAULT_VOICE_ID,
+      voiceId: selectedVoiceId,\n      useAiVoice1,\n      useAiVoice2,\n      useHumanVoice,
       voiceType: req.body.voiceType === "male" ? "male" : "female",
       voiceConsent: req.body.voiceConsent === "true",
       translateOnScreenText: req.body.translateOnScreenText === "true",
