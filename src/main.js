@@ -49,6 +49,9 @@ app.innerHTML = `
       <div id="consent-wrap" class="consent hidden">
         <label><input id="consent" type="checkbox" /> ខ្ញុំបញ្ជាក់ថាមានការអនុញ្ញាតច្បាស់លាស់ពីម្ចាស់សំឡេង ដើម្បីក្លូន និងប្រើប្រាស់សំឡេងនេះ។</label>
         <p>កុំប្រើសំឡេងអ្នកដទៃដោយគ្មានការយល់ព្រម។</p>
+        <label class="field-label" for="voice-sample">ឯកសារសំឡេងគំរូរបស់ម្ចាស់សំឡេង</label>
+        <input id="voice-sample" class="text-input" type="file" accept="audio/*" />
+        <p class="hint">ផ្ទុកសំឡេងដែលអ្នកមានសិទ្ធិប្រើ ដើម្បីបង្កើត Voice Clone។</p>
       </div>
       <div class="field-row">
         <label for="voice">ប្រភេទសំឡេងខ្មែរ</label>
@@ -97,6 +100,8 @@ const aiVoice2 = document.querySelector("#ai-voice-2");
 const humanVoice = document.querySelector("#human-voice");
 const consentWrap = document.querySelector("#consent-wrap");
 const consentInput = document.querySelector("#consent");
+const voiceSampleInput = document.querySelector("#voice-sample");
+let authorizedVoiceId = "";
 const errorBox = document.querySelector("#error");
 const progressWrap = document.querySelector("#progress-wrap");
 const progressBar = document.querySelector("#progress-bar");
@@ -213,7 +218,12 @@ videoPreview.addEventListener("loadedmetadata", () => {
 videoPreview.addEventListener("error", () => {
   if (selectedFile) showPreviewMessage("មិនគាំទ្រកូដិកនេះទេ។ សាក MP4 (H.264 + AAC)។");
 });
-[aiVoice1, aiVoice2, humanVoice].forEach((input) => input.addEventListener("change", updateReady));
+[aiVoice1, aiVoice2, humanVoice].forEach((input) => input.addEventListener("change", () => {
+  if (input.checked) {
+    [aiVoice1, aiVoice2, humanVoice].filter((other) => other !== input).forEach((other) => { other.checked = false; });
+  }
+  updateReady();
+}));
 consentInput.addEventListener("change", updateReady);
 
 async function pollJob(backend, jobId) {
@@ -265,7 +275,7 @@ async function pollJob(backend, jobId) {
   }
 }
 
-startButton.addEventListener("click", () => {
+startButton.addEventListener("click", async () => {
   if (!selectedFile) return;
   const backend = document.querySelector("#backend").value.trim().replace(/\/$/, "");
   if (!backend) {
@@ -281,6 +291,10 @@ startButton.addEventListener("click", () => {
     showError("សូមបញ្ជាក់ការអនុញ្ញាតពីម្ចាស់សំឡេងជាមុន។");
     return;
   }
+  if (humanEnabled() && !voiceSampleInput.files?.[0] && !authorizedVoiceId) {
+    showError("សូមជ្រើសរើសសំឡេងគំរូដែលមានការអនុញ្ញាតជាមុនសិន។");
+    return;
+  }
 
   stopPolling();
   resetOutput();
@@ -290,8 +304,31 @@ startButton.addEventListener("click", () => {
   setProgress(0, "កំពុងផ្ញើវីដេអូ…");
   resultMessage.textContent = "កំពុងភ្ជាប់ទៅ Backend ថ្មី…";
 
+  let voiceIdForJob = authorizedVoiceId;
+  if (humanEnabled() && !voiceIdForJob) {
+    try {
+      setProgress(3, "កំពុងបង្កើត Human Voice Clone…");
+      const cloneData = new FormData();
+      cloneData.append("sample", voiceSampleInput.files[0]);
+      cloneData.append("name", "Authorized Khmer Voice");
+      cloneData.append("voiceConsent", "true");
+      const cloneResponse = await fetch(backend + "/api/voices/clone", { method: "POST", body: cloneData });
+      const cloneResult = await cloneResponse.json().catch(() => ({}));
+      if (!cloneResponse.ok || !cloneResult.voiceId) {
+        throw new Error(cloneResult.error || "មិនអាចបង្កើត Human Voice Clone បានទេ។");
+      }
+      voiceIdForJob = cloneResult.voiceId;
+      authorizedVoiceId = voiceIdForJob;
+    } catch (error) {
+      startButton.disabled = false;
+      showError(error.message || "មានបញ្ហាក្នុងការបង្កើត Human Voice Clone។");
+      return;
+    }
+  }
+
   const data = new FormData();
   data.append("video", selectedFile);
+  if (voiceIdForJob) data.append("voiceId", voiceIdForJob);
   data.append("sourceLanguage", document.querySelector("#source").value);
   data.append("targetLanguage", "km");
   data.append("voiceMode", humanEnabled() ? "clone" : "ai");
