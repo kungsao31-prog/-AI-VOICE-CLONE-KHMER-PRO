@@ -125,57 +125,90 @@ function runFfmpeg(args, timeoutMs = 120000) {
   });
 }
 
+async function callGeminiJson(contents, label) {
+  const response = await fetch(
+    \`https://generativelanguage.googleapis.com/v1beta/models/\${encodeURIComponent(GEMINI_MODEL)}:generateContent\`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "x-goog-api-key": process.env.GEMINI_API_KEY },
+      body: JSON.stringify({
+        contents,
+        generationConfig: { temperature: 0.1, responseMimeType: "application/json", maxOutputTokens: 8192 }
+      }),
+      signal: AbortSignal.timeout(180000)
+    }
+  );
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(data.error?.message || \`Gemini \${label} failed.\`);
+  const raw = data.candidates?.[0]?.content?.parts?.map(p => p.text || "").join("").trim() || "";
+  try { return JSON.parse(raw.replace(/^\s*\`\`\`(?:json)?\s*|\s*\`\`\`\s*$/g, "")); }
+  catch { throw new Error(\`Gemini returned invalid JSON during \${label}.\`); }
+}
+
+function isValidKhmerText(value) {
+  const text = String(value || "").trim();
+  const letters = (text.match(/[\u1780-\u17FF]/g) || []).length;
+  const latin = (text.match(/[A-Za-z]/g) || []).length;
+  const total = (text.match(/[\p{L}]/gu) || []).length;
+  return text.length >= 2 && letters >= 2 && total > 0 && letters / total >= 0.45 && latin <= Math.max(3, letters * 0.15);
+}
+
 async function transcribeAndDiarizeAudioToKhmer(audioPath, sourceLanguage = "auto") {
   if (!process.env.GEMINI_API_KEY) throw new Error("សូមកំណត់ GEMINI_API_KEY នៅ Render ជាមុនសិន។");
   const audioBuffer = await fs.promises.readFile(audioPath);
-  const langHint = sourceLanguage && sourceLanguage !== "auto" ? `The source language is ${sourceLanguage}.` : "Automatically detect the source language.";
-  const requestBody = {
-    contents: [{ parts: [
-      { text: `Listen to the attached video audio. ${langHint}
-Identify distinct speakers and diarize the dialogue. Translate every spoken utterance into natural spoken Khmer.
-Return ONLY valid JSON in this exact shape:
-{"segments":[{"start":0.0,"end":2.5,"speaker":"speaker_1","gender":"female","text":"Khmer translation"}]}
+  const langHint = sourceLanguage && sourceLanguage !== "auto" ? \`The source language is \${sourceLanguage}.\` : "Detect the spoken language automatically.";
+  // First pass: transcribe the actual source speech. Do not ask the audio model to translate yet.
+  const transcript = await callGeminiJson([{
+    parts: [
+      { text: \`Listen carefully to this audio. \${langHint}
+Transcribe the spoken dialogue in its ORIGINAL language, not Khmer. Identify speakers and approximate timestamps.
+Return only JSON:
+{"segments":[{"start":0.0,"end":2.5,"speaker":"speaker_1","gender":"female","sourceText":"exact words spoken"}]}
 Rules:
-- start and end are seconds from the beginning of the audio; align each segment to when that speaker speaks.
-- keep speaker IDs consistent throughout the clip.
-- gender must be exactly "male", "female", or "unknown", based on the audible voice.
-- split at speaker changes and natural sentence boundaries; do not merge different speakers.
-- translate every spoken sentence faithfully; do not summarize or omit dialogue.
-- exclude music and sound effects.
-- return an empty segments array only if there is no speech.
-- no markdown fences or extra keys.` },
+- Keep sourceText in the language actually spoken. Never invent or translate words.
+- Keep speaker IDs consistent. gender must be male, female, or unknown.
+- Split at speaker changes and sentence boundaries.
+- Exclude music and sound effects. Do not summarize.
+- Return an empty array only when there is no speech.\` },
       { inlineData: { mimeType: "audio/mp3", data: audioBuffer.toString("base64") } }
-    ]}],
-    generationConfig: { temperature: 0.1, responseMimeType: "application/json", maxOutputTokens: 8192 }
-  };
-  let response, data = {};
-  for (let attempt = 1; attempt <= 3; attempt++) {
-    response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(GEMINI_MODEL)}:generateContent`, {
-      method: "POST", headers: { "Content-Type": "application/json", "x-goog-api-key": process.env.GEMINI_API_KEY },
-      body: JSON.stringify(requestBody), signal: AbortSignal.timeout(180000)
-    });
-    data = await response.json().catch(() => ({}));
-    if (response.ok || ![429,500,502,503,504].includes(response.status) || attempt === 3) break;
-    await new Promise(resolve => setTimeout(resolve, attempt * 5000));
+    ]
+  }], "audio transcription");
+  if (!Array.isArray(transcript.segments)) throw new Error("Gemini មិនបានផ្តល់អត្ថបទសម្គាល់សំឡេងត្រឹមត្រូវទេ។");
+  const sourceSegments = transcript.segments.map((s, i) => ({
+    start: Math.max(0, Number(s.start) || 0),
+    end: Math.max(0, Number(s.end) || 0),
+    speaker: String(s.speaker || \`speaker_\${i + 1}\`),
+    gender: ["male", "female"].includes(String(s.gender).toLowerCase()) ? String(s.gender).toLowerCase() : "unknown",
+    sourceText: String(s.sourceText || s.text || "").trim()
+  })).filter(s => s.sourceText && s.end > s.start).slice(0, 80);
+  if (!sourceSegments.length) throw new Error("មិនអាចរកឃើញសំឡេងនិយាយក្នុងវីដេអូនេះទេ។");
+
+  // Second pass: translate source transcript text into Khmer as a text-only task.
+  const translated = await callGeminiJson([{
+    parts: [{ text: \`Translate each sourceText value into natural, faithful spoken Khmer.
+Return only JSON with the same number of segments and preserve start, end, speaker and gender exactly:
+{"segments":[{"start":0.0,"end":2.5,"speaker":"speaker_1","gender":"female","text":"អត្ថបទខ្មែរ"}]}
+Do not transliterate the source language. Do not output Chinese, English, phonetic gibberish, explanations or summaries. Every text value must be written in Khmer script. Preserve names and meaning.
+Input:
+\${JSON.stringify({ segments: sourceSegments })}\` }]
+  }], "Khmer text translation");
+
+  if (!Array.isArray(translated.segments) || translated.segments.length !== sourceSegments.length) {
+    throw new Error("ការបកប្រែខ្មែរមិនពេញលេញទេ។ សូមសាកល្បងម្ដងទៀត។");
   }
-  if (!response?.ok) throw new Error(data.error?.message || "Gemini មិនអាចសម្គាល់អ្នកនិយាយ និងបកប្រែសំឡេងបានទេ។");
-  const raw = data.candidates?.[0]?.content?.parts?.map(p => p.text || "").join("").trim() || "";
-  let parsed;
-  try { parsed = JSON.parse(raw.replace(/^\s*```(?:json)?\s*|\s*```\s*$/g, "")); }
-  catch { throw new Error("Gemini បានត្រឡប់ទិន្នន័យសំឡេងមិនត្រឹមត្រូវ។ សូមសាកល្បងម្តងទៀត។"); }
-  if (!Array.isArray(parsed.segments)) throw new Error("មិនមានបញ្ជីអ្នកនិយាយក្នុងលទ្ធផល Gemini ទេ។");
-  const segments = parsed.segments.map((s, i) => ({
-    start: Math.max(0, Number(s.start) || 0), end: Math.max(0, Number(s.end) || 0),
-    speaker: String(s.speaker || `speaker_${i + 1}`),
-    gender: ["male","female"].includes(String(s.gender).toLowerCase()) ? String(s.gender).toLowerCase() : "unknown",
+  const segments = translated.segments.map((s, i) => ({
+    start: sourceSegments[i].start,
+    end: sourceSegments[i].end,
+    speaker: sourceSegments[i].speaker,
+    gender: sourceSegments[i].gender,
     text: String(s.text || "").trim()
-  })).filter(s => s.text && s.end > s.start).slice(0, 80);
-  if (!segments.length) throw new Error("មិនអាចរកឃើញសំឡេងនិយាយក្នុងវីដេអូនេះទេ។");
-  for (const s of segments) {
-    const khmerCount = (s.text.match(/[\u1780-\u17FF]/g) || []).length;
-    if (khmerCount < Math.min(3, Math.ceil(s.text.length * 0.12))) throw new Error("ផ្នែកបកប្រែមួយចំនួនមិនទាន់ជាភាសាខ្មែរត្រឹមត្រូវទេ។");
+  }));
+  const invalidIndex = segments.findIndex(s => !isValidKhmerText(s.text));
+  if (invalidIndex >= 0) {
+    console.error("Khmer validation rejected segment", invalidIndex, JSON.stringify(segments[invalidIndex].text));
+    throw new Error("Gemini បកប្រែមិនបានជាអក្សរខ្មែរត្រឹមត្រូវទេ។ ប្រព័ន្ធបានបញ្ឈប់ ដើម្បីកុំឱ្យបង្កើត MP4 ដែលមានអត្ថបទ ឬសំឡេងខូច។ សូមសាកល្បងម្ដងទៀត ឬពិនិត្យភាសាដើម។");
   }
-  return segments.sort((a,b) => a.start - b.start);
+  return segments.sort((a, b) => a.start - b.start);
 }
 
 async function synthesizeKhmerSpeech(text, voiceId, voiceType = "female") {
