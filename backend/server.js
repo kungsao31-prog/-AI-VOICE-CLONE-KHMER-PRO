@@ -250,7 +250,7 @@ async function processVideoJob(jobId, inputVideoPath) {
       "64k",
       extractedAudioPath,
     ]);
-    const durationMatch = sourceProbe.match(/Duration:\\s*(\\d{2}):(\\d{2}):(\\d{2}\\.\\d+)/);
+    const durationMatch = sourceProbe.match(/Duration:\s*(\d{2}):(\d{2}):(\d{2}\.\d+)/);
     const sourceDuration = durationMatch
       ? (Number(durationMatch[1]) * 3600 + Number(durationMatch[2]) * 60 + Number(durationMatch[3])).toFixed(3)
       : null;
