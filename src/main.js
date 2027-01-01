@@ -22,8 +22,9 @@ app.innerHTML = `
         <span class="upload-icon">↑</span>
         <strong id="file-label">ចុចទីនេះដើម្បីជ្រើសរើសវីដេអូ</strong>
         <small id="file-meta">ឯកសារវីដេអូពីទូរស័ព្ទរបស់អ្នក</small>
-        <input id="video" type="file" accept="video/*,.mp4,.m4v,.mov,.mkv,.webm,.3gp" aria-label="ជ្រើសរើសវីដេអូពីទូរស័ព្ទ" />
+        <input id="video" type="file" multiple accept="video/*,.mp4,.m4v,.mov,.mkv,.webm,.3gp" aria-label="ជ្រើសរើសវីដេអូច្រើនពីទូរស័ព្ទ" />
       </label>
+      <div id="batch-file-list" class="batch-file-list hidden" aria-live="polite"></div>
       <div id="video-preview-wrap" class="video-preview-wrap player-panel">
         <div id="video-empty" class="video-empty"><span>▶</span><b>ផ្ទាំងចាក់វីដេអូ</b><small>ជ្រើសរើសវីដេអូខាងលើ ដើម្បីបង្ហាញ និងចាក់មើលនៅទីនេះ</small></div>
         <video id="video-preview" class="hidden" controls playsinline webkit-playsinline preload="metadata"></video>
@@ -83,6 +84,7 @@ app.innerHTML = `
         <div class="progress-track"><div id="progress-bar"></div></div>
         <p id="result-message" class="hint">សូមកុំបិទកម្មវិធីក្នុងពេលផ្ញើឯកសារ។</p>
       </div>
+      <div id="batch-results-wrap" class="batch-results-wrap hidden"><h3>លទ្ធផលវីដេអូដែលបានបញ្ចប់</h3><div id="batch-results"></div></div>
       <div id="output-wrap" class="video-preview-wrap hidden">
         <video id="output-preview" controls playsinline preload="metadata"></video>
         <div class="preview-caption"><span>វីដេអូសំឡេងខ្មែរ (MP4)</span></div>
@@ -133,7 +135,7 @@ const outputPreview = document.querySelector("#output-preview");
 const translatedTextEl = document.querySelector("#translated-text");
 const downloadOutput = document.querySelector("#download-output");
 
-let selectedFile = null;
+let selectedFiles = [];
 
 function stopPolling() {
   if (pollTimer) {
@@ -146,7 +148,7 @@ function humanEnabled() { return humanVoice.checked; }
 function anyVoiceEnabled() { return aiVoice1.checked || aiVoice2.checked || humanVoice.checked; }
 function updateReady() {
   consentWrap.classList.toggle("hidden", !humanEnabled());
-  startButton.disabled = !selectedFile || !anyVoiceEnabled() || (humanEnabled() && !consentInput.checked);
+  startButton.disabled = selectedFiles.length === 0 || !anyVoiceEnabled() || (humanEnabled() && !consentInput.checked);
 }
 function showError(message) {
   errorBox.textContent = message;
@@ -174,7 +176,9 @@ function resetOutput() {
 
 function clearSelectedVideo() {
   stopPolling();
-  selectedFile = null;
+  selectedFiles = [];
+  document.querySelector("#batch-file-list").classList.add("hidden");
+  document.querySelector("#batch-file-list").innerHTML = "";
   videoInput.value = "";
   videoPreview.pause();
   videoPreview.removeAttribute("src");
@@ -194,49 +198,96 @@ function isSupportedVideoFile(file) {
   return file.type.startsWith("video/") || /\.(mp4|m4v|mov|mkv|webm|3gp)$/i.test(file.name || "");
 }
 function showPreviewMessage(message) {
-  if (selectedFile) fileMeta.textContent = (selectedFile.size / 1048576).toFixed(1) + " MB · " + message;
+  if (selectedFiles.length) fileMeta.textContent = (selectedFiles[0].size / 1048576).toFixed(1) + " MB · " + message;
 }
-function handleVideoSelection() {
-  const file = videoInput.files?.[0] || null;
+function renderSelectedFiles() {
+  const list = document.querySelector("#batch-file-list");
+  list.innerHTML = "";
+  list.classList.toggle("hidden", selectedFiles.length === 0);
+  selectedFiles.forEach((file, index) => {
+    const row = document.createElement("div");
+    row.className = "batch-file-row";
+    const info = document.createElement("div");
+    info.className = "batch-file-info";
+    const name = document.createElement("strong");
+    name.textContent = (index + 1) + ". " + file.name;
+    const meta = document.createElement("small");
+    meta.textContent = (file.size / 1048576).toFixed(1) + " MB";
+    info.append(name, meta);
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.textContent = "ដកចេញ";
+    remove.disabled = processingBatch;
+    remove.addEventListener("click", () => {
+      selectedFiles.splice(index, 1);
+      if (selectedFiles.length) showFirstPreview();
+      else clearSelectedVideo();
+      renderSelectedFiles();
+      updateReady();
+    });
+    row.append(info, remove);
+    list.append(row);
+  });
+  const summary = document.createElement("p");
+  summary.className = "batch-summary";
+  summary.textContent = "បានជ្រើសរើស " + selectedFiles.length + "/20 វីដេអូ · ដំណើរការម្តងមួយៗតាមលំដាប់";
+  list.append(summary);
+}
+let processingBatch = false;
+function showFirstPreview() {
+  const file = selectedFiles[0];
   if (!file) return;
-  if (!isSupportedVideoFile(file)) {
-    clearSelectedVideo();
-    showError("សូមជ្រើសរើសឯកសារវីដេអូ MP4, MOV, MKV ឬ WebM។");
-    return;
-  }
-
-  hideError();
-  stopPolling();
-  resetOutput();
-  selectedFile = file;
-
   if (previewUrl) URL.revokeObjectURL(previewUrl);
   previewUrl = URL.createObjectURL(file);
-
-  // បង្ហាញប្រអប់ Preview មុនពេលរង់ចាំ metadata ដើម្បីឱ្យអ្នកប្រើឃើញថាឯកសារត្រូវបានជ្រើសរើស។
+  selectedFile = file;
   previewWrap.classList.remove("hidden");
   videoEmpty.classList.add("hidden");
   videoPreview.classList.remove("hidden");
   fileLabel.textContent = file.name || "វីដេអូដែលបានជ្រើសរើស";
-  fileMeta.textContent = (file.size / 1048576).toFixed(1) + " MB · បានជ្រើសរើសរួចរាល់";
+  fileMeta.textContent = selectedFiles.length + " វីដេអូ · វីដេអូទី១: " + (file.size / 1048576).toFixed(1) + " MB";
   videoPreview.pause();
   videoPreview.removeAttribute("src");
   videoPreview.load();
   videoPreview.src = previewUrl;
   videoPreview.load();
-
   downloadOriginal.href = previewUrl;
   downloadOriginal.download = file.name || "original-video";
+}
+function handleVideoSelection() {
+  const incoming = Array.from(videoInput.files || []);
+  if (!incoming.length) return;
+  const invalid = incoming.find(file => !isSupportedVideoFile(file));
+  if (invalid) {
+    showError("ឯកសារមិនត្រឹមត្រូវ៖ " + invalid.name + "។ សូមជ្រើសរើស MP4, MOV, MKV ឬ WebM។");
+    videoInput.value = "";
+    return;
+  }
+  if (selectedFiles.length + incoming.length > 20) {
+    showError("អាចជ្រើសរើសបានអតិបរមា 20 វីដេអូប៉ុណ្ណោះ។");
+    videoInput.value = "";
+    return;
+  }
+  hideError();
+  stopPolling();
+  resetOutput();
+  const existing = new Set(selectedFiles.map(file => file.name + ":" + file.size + ":" + file.lastModified));
+  incoming.forEach(file => {
+    const key = file.name + ":" + file.size + ":" + file.lastModified;
+    if (!existing.has(key)) selectedFiles.push(file);
+  });
+  showFirstPreview();
+  renderSelectedFiles();
+  videoInput.value = "";
   updateReady();
 }
 videoInput.addEventListener("change", handleVideoSelection);
 videoInput.addEventListener("input", handleVideoSelection);
 clearVideoButton.addEventListener("click", clearSelectedVideo);
 videoPreview.addEventListener("loadedmetadata", () => {
-  if (selectedFile) showPreviewMessage("បានបើកវីដេអូ · ចុច Play ដើម្បីចាក់មើល");
+  if (selectedFiles.length) showPreviewMessage("បានបើកវីដេអូ · ចុច Play ដើម្បីចាក់មើល");
 });
 videoPreview.addEventListener("error", () => {
-  if (selectedFile) showPreviewMessage("មិនគាំទ្រកូដិកនេះទេ។ សាក MP4 (H.264 + AAC)។");
+  if (selectedFiles.length) showPreviewMessage("មិនគាំទ្រកូដិកនេះទេ។ សាក MP4 (H.264 + AAC)។");
 });
 [aiVoice1, aiVoice2, humanVoice].forEach((input) => input.addEventListener("change", () => {
   if (input.checked) {
@@ -306,155 +357,149 @@ voiceSampleInput.addEventListener("change", () => {
   }
 });
 
-async function pollJob(backend, jobId) {
-  try {
-    const res = await fetch(`${backend}/api/jobs/${encodeURIComponent(jobId)}`);
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok || !data.job) {
-      startButton.disabled = false;
-      showError(data.error || `មិនអាចពិនិត្យស្ថានភាពការងារបានទេ (${res.status})។`);
-      return;
-    }
-
-    const job = data.job;
-    setProgress(job.progress ?? 0, job.message || job.status || "កំពុងដំណើរការ…");
-    resultMessage.textContent = job.message || `ស្ថានភាព៖ ${job.status}`;
-
-    if (job.translatedText) {
-      translatedTextEl.textContent = "អត្ថបទបកប្រែខ្មែរ៖ " + job.translatedText;
-    }
-
-    if (job.status === "completed") {
-      stopPolling();
-      startButton.disabled = false;
-      setProgress(100, "រួចរាល់!");
-      const downloadUrl = `${backend}${job.downloadUrl || `/api/jobs/${jobId}/download`}`;
-      const streamUrl = `${backend}/api/jobs/${encodeURIComponent(jobId)}/stream`;
-      outputPreview.pause();
-      outputPreview.removeAttribute("src");
-      outputPreview.load();
-      outputPreview.src = streamUrl;
-      outputPreview.load();
-      downloadOutput.href = downloadUrl;
-      outputWrap.classList.remove("hidden");
-      return;
-    }
-
-    if (job.status === "failed") {
-      stopPolling();
-      startButton.disabled = false;
-      showError(job.error || job.message || "ការបំលែងវីដេអូបរាជ័យ។");
-      return;
-    }
-
-    pollTimer = setTimeout(() => pollJob(backend, jobId), 2500);
-  } catch {
-    stopPolling();
-    startButton.disabled = false;
-    showError("បាត់ការតភ្ជាប់ពេលកំពុងតាមដានការងារ។");
-  }
+function uploadOneVideo(backend, file, settings, index, total, voiceIdForJob) {
+  return new Promise((resolve, reject) => {
+    const data = new FormData();
+    data.append("video", file);
+    if (voiceIdForJob) data.append("voiceId", voiceIdForJob);
+    Object.entries(settings).forEach(([key, value]) => data.append(key, String(value)));
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", backend + "/api/jobs");
+    xhr.upload.onprogress = event => {
+      if (event.lengthComputable) {
+        const pct = Math.round((event.loaded / event.total) * 12);
+        setProgress(((index / total) * 100) + (pct / total), "វីដេអូ " + (index + 1) + "/" + total + " · កំពុងផ្ញើ…");
+        resultMessage.textContent = "កំពុងផ្ញើ " + file.name + " · " + (event.loaded / 1048576).toFixed(1) + " MB";
+      }
+    };
+    xhr.onload = async () => {
+      let response = {};
+      try { response = JSON.parse(xhr.responseText || "{}"); } catch {}
+      if (xhr.status < 200 || xhr.status >= 300 || !response.jobId) {
+        reject(new Error(response.error || "Backend មិនអាចទទួល " + file.name + " បានទេ (" + xhr.status + ")."));
+        return;
+      }
+      try {
+        const job = await waitForJob(backend, response.jobId, file, index, total);
+        resolve({ file, job, backend, jobId: response.jobId });
+      } catch (error) { reject(error); }
+    };
+    xhr.onerror = () => reject(new Error("បាត់ការតភ្ជាប់ Backend ពេលផ្ញើ " + file.name));
+    xhr.onabort = () => reject(new Error("ការផ្ញើ " + file.name + " ត្រូវបានបោះបង់។"));
+    xhr.send(data);
+  });
 }
-
+function waitForJob(backend, jobId, file, index, total) {
+  return new Promise((resolve, reject) => {
+    const poll = async () => {
+      try {
+        const res = await fetch(backend + "/api/jobs/" + encodeURIComponent(jobId));
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.job) throw new Error(data.error || "មិនអាចពិនិត្យការងារ " + file.name + " បានទេ។");
+        const job = data.job;
+        const overall = ((index + Math.min(99, Number(job.progress) || 0) / 100) / total) * 100;
+        setProgress(overall, "វីដេអូ " + (index + 1) + "/" + total + " · " + (job.message || job.status));
+        resultMessage.textContent = file.name + " · " + (job.message || job.status);
+        if (job.status === "completed") return resolve(job);
+        if (job.status === "failed") return reject(new Error(job.error || job.message || "ការបំលែង " + file.name + " បរាជ័យ។"));
+        pollTimer = setTimeout(poll, 2500);
+      } catch (error) { reject(error); }
+    };
+    poll();
+  });
+}
+function addCompletedResult(result, index) {
+  const list = document.querySelector("#batch-results");
+  const row = document.createElement("div");
+  row.className = "batch-result-row";
+  const label = document.createElement("span");
+  label.textContent = "✓ " + (index + 1) + ". " + result.file.name;
+  const link = document.createElement("a");
+  link.href = result.backend + (result.job.downloadUrl || ("/api/jobs/" + encodeURIComponent(result.jobId) + "/download"));
+  link.download = result.file.name.replace(/\.[^.]+$/, "") + "-khmer.mp4";
+  link.textContent = "ទាញយក MP4 ↓";
+  row.append(label, link);
+  list.append(row);
+}
 startButton.addEventListener("click", async () => {
-  if (!selectedFile) return;
+  if (!selectedFiles.length || processingBatch) return;
   const backend = document.querySelector("#backend").value.trim().replace(/\/$/, "");
   if (!backend) {
     showError("សូមបញ្ចូល Backend URL ជាមុនសិន។");
     document.querySelector("#backend").focus();
     return;
   }
-  if (!anyVoiceEnabled()) {
-    showError("សូមបើកសំឡេងយ៉ាងហោចណាស់មួយ។");
-    return;
-  }
-  if (humanEnabled() && !consentInput.checked) {
-    showError("សូមបញ្ជាក់ការអនុញ្ញាតពីម្ចាស់សំឡេងជាមុន។");
-    return;
-  }
+  if (!anyVoiceEnabled()) return showError("សូមបើកសំឡេងយ៉ាងហោចណាស់មួយ។");
+  if (humanEnabled() && !consentInput.checked) return showError("សូមបញ្ជាក់ការអនុញ្ញាតពីម្ចាស់សំឡេងជាមុន។");
   if (humanEnabled() && !voiceSampleInput.files?.[0] && !recordedVoiceBlob && !authorizedVoiceId) {
-    showError("សូមផ្ទុកឯកសារសំឡេង ឬថតសំឡេងម្ចាស់សំឡេងដែលមានការអនុញ្ញាតជាមុនសិន។");
-    return;
+    return showError("សូមផ្ទុកឯកសារសំឡេង ឬថតសំឡេងម្ចាស់សំឡេងដែលមានការអនុញ្ញាតជាមុនសិន។");
   }
-
+  processingBatch = true;
+  const queue = [...selectedFiles];
+  const total = queue.length;
+  const results = document.querySelector("#batch-results");
+  results.innerHTML = "";
+  document.querySelector("#batch-results-wrap").classList.remove("hidden");
   stopPolling();
   resetOutput();
   hideError();
   progressWrap.classList.remove("hidden");
   startButton.disabled = true;
-  setProgress(0, "កំពុងផ្ញើវីដេអូ…");
-  resultMessage.textContent = "កំពុងភ្ជាប់ទៅ Backend ថ្មី…";
-
+  setProgress(0, "ត្រៀមដំណើរការវីដេអូ " + total + "…");
   let voiceIdForJob = authorizedVoiceId;
-  if (humanEnabled() && !voiceIdForJob) {
-    try {
-      setProgress(3, "កំពុងបង្កើត Human Voice Clone…");
+  try {
+    if (humanEnabled() && !voiceIdForJob) {
+      setProgress(1, "កំពុងបង្កើត Human Voice Clone…");
       const cloneData = new FormData();
-      const sampleFile = voiceSampleInput.files?.[0] || new File(
-        [recordedVoiceBlob],
-        "authorized-voice-recording.webm",
-        { type: recordedVoiceBlob.type || "audio/webm" }
-      );
+      const sampleFile = voiceSampleInput.files?.[0] || new File([recordedVoiceBlob], "authorized-voice-recording.webm", { type: recordedVoiceBlob.type || "audio/webm" });
       cloneData.append("sample", sampleFile);
       cloneData.append("name", "Authorized Khmer Voice");
       cloneData.append("voiceConsent", "true");
       const cloneResponse = await fetch(backend + "/api/voices/clone", { method: "POST", body: cloneData });
       const cloneResult = await cloneResponse.json().catch(() => ({}));
-      if (!cloneResponse.ok || !cloneResult.voiceId) {
-        throw new Error(cloneResult.error || "មិនអាចបង្កើត Human Voice Clone បានទេ។");
-      }
+      if (!cloneResponse.ok || !cloneResult.voiceId) throw new Error(cloneResult.error || "មិនអាចបង្កើត Human Voice Clone បានទេ។");
       voiceIdForJob = cloneResult.voiceId;
       authorizedVoiceId = voiceIdForJob;
-    } catch (error) {
-      startButton.disabled = false;
-      showError(error.message || "មានបញ្ហាក្នុងការបង្កើត Human Voice Clone។");
-      return;
     }
+    const settings = {
+      sourceLanguage: document.querySelector("#source").value,
+      targetLanguage: "km",
+      voiceMode: humanEnabled() ? "clone" : "ai",
+      useAiVoice1: aiVoice1.checked,
+      useAiVoice2: aiVoice2.checked,
+      useHumanVoice: humanVoice.checked,
+      voiceType: document.querySelector("#voice").value,
+      voiceConsent: consentInput.checked,
+      translateOnScreenText: document.querySelector("#ocr").checked,
+      replaceOriginalAudio: document.querySelector("#replace-audio").checked
+    };
+    let completed = 0;
+    for (let i = 0; i < queue.length; i++) {
+      resultMessage.textContent = "ចាប់ផ្តើមវីដេអូ " + (i + 1) + "/" + total + " · " + queue[i].name;
+      const result = await uploadOneVideo(backend, queue[i], settings, i, total, voiceIdForJob);
+      completed++;
+      addCompletedResult(result, i);
+      if (i === 0) {
+        const streamUrl = backend + "/api/jobs/" + encodeURIComponent(result.jobId) + "/stream";
+        outputPreview.src = streamUrl;
+        outputPreview.load();
+        downloadOutput.href = backend + (result.job.downloadUrl || ("/api/jobs/" + encodeURIComponent(result.jobId) + "/download"));
+        outputWrap.classList.remove("hidden");
+        if (result.job.translatedText) translatedTextEl.textContent = "អត្ថបទបកប្រែខ្មែរ៖ " + result.job.translatedText;
+      }
+      setProgress((completed / total) * 100, "បានបញ្ចប់ " + completed + "/" + total + " វីដេអូ");
+    }
+    resultMessage.textContent = "ជោគជ័យ! បានបញ្ចប់វីដេអូទាំង " + completed + "។";
+    setProgress(100, "រួចរាល់ទាំងអស់!");
+  } catch (error) {
+    showError(error.message || "មានបញ្ហាក្នុងការដំណើរការវីដេអូ។");
+    resultMessage.textContent = "ដំណើរការបាន " + document.querySelectorAll("#batch-results .batch-result-row").length + "/" + total + " វីដេអូ។ អ្នកអាចទាញយកលទ្ធផលដែលបានបញ្ចប់រួច។";
+  } finally {
+    processingBatch = false;
+    startButton.disabled = false;
+    renderSelectedFiles();
+    updateReady();
   }
-
-  const data = new FormData();
-  data.append("video", selectedFile);
-  if (voiceIdForJob) data.append("voiceId", voiceIdForJob);
-  data.append("sourceLanguage", document.querySelector("#source").value);
-  data.append("targetLanguage", "km");
-  data.append("voiceMode", humanEnabled() ? "clone" : "ai");
-  data.append("useAiVoice1", aiVoice1.checked ? "true" : "false");
-  data.append("useAiVoice2", aiVoice2.checked ? "true" : "false");
-  data.append("useHumanVoice", humanVoice.checked ? "true" : "false");
-  data.append("voiceType", document.querySelector("#voice").value);
-  data.append("voiceConsent", consentInput.checked ? "true" : "false");
-  data.append("translateOnScreenText", document.querySelector("#ocr").checked ? "true" : "false");
-  data.append("replaceOriginalAudio", document.querySelector("#replace-audio").checked ? "true" : "false");
-
-  const xhr = new XMLHttpRequest();
-  xhr.open("POST", backend + "/api/jobs");
-  xhr.upload.onprogress = (event) => {
-    if (event.lengthComputable) {
-      const percent = (event.loaded / event.total) * 15;
-      setProgress(percent, "កំពុងផ្ញើវីដេអូ…");
-      resultMessage.textContent = "បានផ្ញើ " + (event.loaded / 1048576).toFixed(1) + " MB";
-    }
-  };
-  xhr.onload = () => {
-    let response = {};
-    try { response = JSON.parse(xhr.responseText || "{}"); } catch {}
-    if (xhr.status >= 200 && xhr.status < 300 && response.jobId) {
-      setProgress(response.progress ?? 15, response.message || "កំពុងបំលែងវីដេអូ…");
-      resultMessage.textContent = response.message || "កំពុងដំណើរការនៅលើ Server…";
-      pollTimer = setTimeout(() => pollJob(backend, response.jobId), 1500);
-    } else {
-      startButton.disabled = false;
-      showError(response.error || response.message || "Backend មិនអាចទទួលឯកសារបានទេ (" + xhr.status + ").");
-    }
-  };
-  xhr.onerror = () => {
-    startButton.disabled = false;
-    showError("មិនអាចភ្ជាប់ Backend បានទេ។ សូមពិនិត្យ URL និងស្ថានភាព Server។");
-  };
-  xhr.onabort = () => {
-    startButton.disabled = false;
-    showError("ការផ្ញើឯកសារត្រូវបានបោះបង់។");
-  };
-  xhr.send(data);
 });
 
 updateReady();
