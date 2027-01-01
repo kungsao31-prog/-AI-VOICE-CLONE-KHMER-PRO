@@ -349,7 +349,8 @@ app.get("/health", (_req, res) => {
     uploadLimitMB: MAX_VIDEO_MB,
     geminiConfigured,
     elevenLabsConfigured,
-    defaultVoiceConfigured: Boolean(DEFAULT_VOICE_ID),\n    aiVoice2Configured: Boolean(AI_VOICE_2_ID),
+    defaultVoiceConfigured: Boolean(DEFAULT_VOICE_ID),
+    aiVoice2Configured: Boolean(AI_VOICE_2_ID),
     ffmpegConfigured: ffmpegAvailable,
     processingReady: ffmpegAvailable && geminiConfigured && elevenLabsConfigured,
   });
