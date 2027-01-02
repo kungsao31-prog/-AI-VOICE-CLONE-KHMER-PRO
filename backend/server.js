@@ -170,66 +170,91 @@ function isValidKhmerText(value) {
 
 async function transcribeAndDiarizeAudioToKhmer(audioPath, sourceLanguage = "auto") {
   if (!process.env.GEMINI_API_KEY) throw new Error("សូមកំណត់ GEMINI_API_KEY នៅ Render ជាមុនសិន។");
-  const audioBuffer = await fs.promises.readFile(audioPath);
-  const langHint = sourceLanguage && sourceLanguage !== "auto" ? `The source language is ${sourceLanguage}.` : "Detect the spoken language automatically.";
-  // First pass: transcribe the actual source speech. Do not ask the audio model to translate yet.
-  const transcript = await callGeminiJson([{
-    parts: [
-      { text: `Listen carefully to this audio. ${langHint}
-Transcribe the spoken dialogue in its ORIGINAL language, not Khmer. Identify speakers and approximate timestamps.
+  const probe = await runFfmpeg(["-hide_banner", "-i", audioPath, "-f", "null", "-"], 60000);
+  const durationMatch = probe.match(/Duration:\s*(\d{2}):(\d{2}):(\d{2}\.\d+)/);
+  const duration = durationMatch
+    ? Number(durationMatch[1]) * 3600 + Number(durationMatch[2]) * 60 + Number(durationMatch[3])
+    : 0;
+  if (!duration) throw new Error("មិនអាចអានរយៈពេលសំឡេងដើមបានទេ។");
+  // Short chunks keep Gemini's structured response below its output-token limit.
+  const CHUNK_SECONDS = 45;
+  const allSegments = [];
+  const langHint = sourceLanguage && sourceLanguage !== "auto"
+    ? "The source language is " + sourceLanguage + "."
+    : "Detect the spoken language automatically.";
+
+  for (let offset = 0, chunkIndex = 0; offset < duration; offset += CHUNK_SECONDS, chunkIndex++) {
+    const chunkPath = path.join(OUTPUT_DIR, crypto.randomUUID() + "-transcribe-chunk.mp3");
+    try {
+      await runFfmpeg([
+        "-y", "-hide_banner", "-ss", String(offset), "-t", String(CHUNK_SECONDS),
+        "-i", audioPath, "-vn", "-ac", "1", "-ar", "16000", "-b:a", "64k", chunkPath
+      ], 60000);
+      const audioBuffer = await fs.promises.readFile(chunkPath);
+      if (!audioBuffer.length) continue;
+
+      const transcript = await callGeminiJson([{
+        parts: [
+          { text: `Listen carefully to this audio. ${langHint}
+Transcribe spoken dialogue in its ORIGINAL language, not Khmer. Identify speakers and approximate timestamps relative to the beginning of this audio chunk.
 Return only JSON:
 {"segments":[{"start":0.0,"end":2.5,"speaker":"speaker_1","gender":"female","sourceText":"exact words spoken"}]}
 Rules:
 - Keep sourceText in the language actually spoken. Never invent or translate words.
-- Keep speaker IDs consistent. gender must be male, female, or unknown.
+- Keep speaker IDs consistent within this chunk. gender must be male, female, or unknown.
 - Split at speaker changes and sentence boundaries.
 - Exclude music and sound effects. Do not summarize.
 - Return an empty array only when there is no speech.` },
-      { inlineData: { mimeType: "audio/mp3", data: audioBuffer.toString("base64") } }
-    ]
-  }], "audio transcription");
-  if (!Array.isArray(transcript.segments)) throw new Error("Gemini មិនបានផ្តល់អត្ថបទសម្គាល់សំឡេងត្រឹមត្រូវទេ។");
-  const sourceSegments = transcript.segments.map((s, i) => ({
-    start: Math.max(0, Number(s.start) || 0),
-    end: Math.max(0, Number(s.end) || 0),
-    speaker: String(s.speaker || `speaker_${i + 1}`),
-    gender: ["male", "female"].includes(String(s.gender).toLowerCase()) ? String(s.gender).toLowerCase() : "unknown",
-    sourceText: String(s.sourceText || s.text || "").trim()
-  })).filter(s => s.sourceText && s.end > s.start).slice(0, 80);
-  if (!sourceSegments.length) throw new Error("មិនអាចរកឃើញសំឡេងនិយាយក្នុងវីដេអូនេះទេ។");
+          { inlineData: { mimeType: "audio/mp3", data: audioBuffer.toString("base64") } }
+        ]
+      }], "audio transcription chunk " + (chunkIndex + 1));
 
-  // Second pass: translate source transcript text into Khmer as a text-only task.
-  const translated = await callGeminiJson([{
-    parts: [{ text: `Translate each sourceText value into natural, faithful spoken Khmer.
+      if (!Array.isArray(transcript.segments)) {
+        throw new Error("Gemini មិនបានផ្តល់បញ្ជីសំឡេងត្រឹមត្រូវនៅផ្នែកទី " + (chunkIndex + 1) + " ទេ។");
+      }
+      const sourceSegments = transcript.segments.map((item, i) => ({
+        start: offset + Math.max(0, Number(item.start) || 0),
+        end: offset + Math.max(0, Number(item.end) || 0),
+        speaker: "chunk" + chunkIndex + "_" + String(item.speaker || ("speaker_" + (i + 1))),
+        gender: ["male", "female"].includes(String(item.gender).toLowerCase()) ? String(item.gender).toLowerCase() : "unknown",
+        sourceText: String(item.sourceText || item.text || "").trim()
+      })).filter(item => item.sourceText && item.end > item.start);
+      if (!sourceSegments.length) continue;
+
+      const translated = await callGeminiJson([{
+        parts: [{ text: `Translate each sourceText value into natural, faithful spoken Khmer.
 Return only JSON with the same number of segments and preserve start, end, speaker and gender exactly:
 {"segments":[{"start":0.0,"end":2.5,"speaker":"speaker_1","gender":"female","text":"អត្ថបទខ្មែរ"}]}
-Do not transliterate the source language. Do not output Chinese, English, phonetic gibberish, explanations or summaries. Every text value must be written in Khmer script. Preserve names and meaning.
+Do not transliterate the source language. Do not output explanations or summaries. Every text value must be written in Khmer script. Preserve names and meaning.
 Input:
 ${JSON.stringify({ segments: sourceSegments })}` }]
-  }], "Khmer text translation");
+      }], "Khmer text translation chunk " + (chunkIndex + 1));
 
-  // Gemini may occasionally omit a line in a long response. Keep the original
-  // diarized timeline and repair missing/invalid translations one segment at a time.
-  const translatedRows = Array.isArray(translated.segments) ? translated.segments : [];
-  const segments = sourceSegments.map((source, i) => ({
-    start: source.start,
-    end: source.end,
-    speaker: source.speaker,
-    gender: source.gender,
-    text: String(translatedRows[i]?.text || "").trim()
-  }));
-  // Repair failed lines individually instead of discarding the entire video job.
-  for (let i = 0; i < segments.length; i++) {
-    if (isValidKhmerText(segments[i].text)) continue;
-    const repaired = await callGeminiJson([{
-      parts: [{ text: `Translate this dialogue into natural spoken Khmer. Return JSON only: {"text":"Khmer translation"}. Keep personal names naturally; do not output explanations.
+      const rows = Array.isArray(translated.segments) ? translated.segments : [];
+      const segments = sourceSegments.map((source, i) => ({
+        start: source.start,
+        end: source.end,
+        speaker: source.speaker,
+        gender: source.gender,
+        text: String(rows[i]?.text || "").trim()
+      }));
+      for (let i = 0; i < segments.length; i++) {
+        if (isValidKhmerText(segments[i].text)) continue;
+        const repaired = await callGeminiJson([{
+          parts: [{ text: `Translate this dialogue into natural spoken Khmer. Return JSON only: {"text":"Khmer translation"}. Keep personal names naturally; do not output explanations.
 Source dialogue: ${sourceSegments[i].sourceText}` }]
-    }], "single-segment Khmer repair");
-    const candidateText = String(repaired.text || "").trim();
-    if (isValidKhmerText(candidateText)) segments[i].text = candidateText;
-    else throw new Error("Gemini មិនអាចបកប្រែឃ្លាទី " + (i + 1) + " ជាភាសាខ្មែរបានទេ។ សូមសាកល្បងម្ដងទៀត។");
+        }], "single-segment Khmer repair");
+        const candidateText = String(repaired.text || "").trim();
+        if (isValidKhmerText(candidateText)) segments[i].text = candidateText;
+        else throw new Error("Gemini មិនអាចបកប្រែឃ្លាមួយនៅផ្នែកទី " + (chunkIndex + 1) + " ជាភាសាខ្មែរបានទេ។");
+      }
+      allSegments.push(...segments);
+    } finally {
+      safeUnlink(chunkPath);
+    }
   }
-  return segments.sort((a, b) => a.start - b.start);
+  if (!allSegments.length) throw new Error("មិនអាចរកឃើញសំឡេងនិយាយក្នុងវីដេអូនេះទេ។");
+  return allSegments.sort((a, b) => a.start - b.start);
 }
 
 let lastEdgeTtsRequestAt = 0;
