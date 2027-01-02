@@ -162,3 +162,7 @@ footer{padding:22px 0 30px;color:#89a6bf}
 .batch-result-row a{white-space:nowrap;color:#75e5c5;font-size:12px;font-weight:700;text-decoration:none}
 .batch-results-wrap h3{margin:0 0 8px;font-size:14px}
 .batch-summary{margin:10px 0 0}
+
+
+/* Keep the batch results list as the single translated-output panel. */
+#output-wrap{display:none!important}
