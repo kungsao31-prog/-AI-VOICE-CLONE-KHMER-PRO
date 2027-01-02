@@ -344,35 +344,33 @@ ${JSON.stringify({ segments: sourceSegments })}` }]
         text: String(translated.segments[i]?.text || "").trim()
       }));
       for (let i = 0; i < segments.length; i++) {
-       // Retry a failed/foreign-script translation with explicit Khmer-only instructions.
-        for (let repairAttempt = 0; repairAttempt < 6; repairAttempt++) {
-          try {
-            const repairPrompt = repairAttempt < 3
-              ? `Translate this spoken dialogue from ANY language into natural, faithful spoken Khmer.
-The speaker's language is not known; identify it from the words. Return JSON only: {"text":"ឃ្លាខ្មែរ"}.
-The value MUST contain Khmer Unicode letters (U+1780-U+17FF). Never copy the source language, never transliterate it, and do not explain.
-Dialogue: ${sourceSegments[i].sourceText}`
-              : `You are a professional multilingual Khmer translator. Translate the following dialogue into fluent Cambodian Khmer, preserving meaning, names and intent.
-Return exactly one JSON object: {"text":"សូមបញ្ចូលការបកប្រែជាភាសាខ្មែរ"}.
-Do not return English, Chinese, Thai, or any other source-language text. The text field must contain Khmer script.
-Original dialogue: ${sourceSegments[i].sourceText}`;
-            const repaired = await callGeminiJson([{
-              parts: [{ text: repairPrompt }]
-            }], "single-segment Khmer repair");
-            const candidateText = String(repaired?.text || "").trim();
-            if (isValidKhmerText(candidateText)) {
-              repairedText = candidateText;
-              break;
+        // Keep a valid Khmer translation; repair only empty or foreign-script output.
+        let repairedText = isValidKhmerText(segments[i].text) ? segments[i].text : "";
+        let repairError = null;
+        if (!repairedText) {
+          for (let repairAttempt = 0; repairAttempt < 3; repairAttempt++) {
+            try {
+              const repairPrompt = `Translate this spoken dialogue from ANY language into natural, faithful Cambodian Khmer.
+Identify the source language from the words. Preserve meaning, names and intent.
+Return exactly one JSON object: {"text":"ឃ្លាខ្មែរ"}.
+The text value MUST contain Khmer Unicode letters (U+1780-U+17FF).
+Never copy or transliterate the source language. Do not explain or summarize.
+Dialogue: ${sourceSegments[i].sourceText}`;
+              const repaired = await callGeminiJson([
+                { parts: [{ text: repairPrompt }] }
+              ], "single-segment Khmer repair");
+              const candidateText = String(repaired?.text || "").trim();
+              if (isValidKhmerText(candidateText)) {
+                repairedText = candidateText;
+                break;
+              }
+              repairError = new Error("Gemini returned text without Khmer script.");
+            } catch (error) {
+              repairError = error;
+              console.warn("Khmer repair retry " + (repairAttempt + 1) + "/3: " + error.message);
             }
-            repairError = new Error("Gemini returned text without Khmer script.");
-          } catch (error) {
-            repairError = error;
-            console.warn("Khmer repair retry " + (repairAttempt + 1) + "/6: " + error.message);
+            if (!repairedText && repairAttempt < 2) await wait([5000, 12000][repairAttempt]);
           }
-          if (repairAttempt < 5) await wait([4000, 8000, 15000, 25000, 40000][repairAttempt]);
-        }+ "/3: " + error.message);
-          }
-          if (repairAttempt < 2) await wait([3000, 8000][repairAttempt]);
         }
         if (!repairedText) {
           throw new Error("Gemini មិនអាចបកប្រែឃ្លាមួយនៅផ្នែកទី " + (chunkIndex + 1) + " ជាភាសាខ្មែរបានទេ។ " + (repairError?.message || ""));
@@ -539,8 +537,8 @@ async function createOcrOverlay(videoPath, duration, width, height, job) {
       "[Script Info]", "ScriptType: v4.00+", "PlayResX: " + width, "PlayResY: " + height, "WrapStyle: 2", "",
       "[V4+ Styles]",
       "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
-      "Style: Default,Noto Sans Khmer," + bodyFont + ",&H00FFFFFF,&H000000FF,&H00000000,&HCC000000,-1,0,0,0,100,100,0,0,3,1,0,5,8,8,4,1",
-      "Style: StoryTitle,Noto Sans Khmer," + titleFont + ",&H00FFFFFF,&H000000FF,&H00000000,&HAA000000,-1,0,0,0,100,100,0,0,3,2,0,8,24,24," + Math.round(height * 0.055) + ",1",
+      "Style: Default,Noto Sans Khmer," + bodyFont + ",&H00FFFFFF,&H000000FF,&H00000000,&HCC000000,-1,0,0,0,100,100,0,0,1,2,1,5,8,8,4,1",
+      "Style: StoryTitle,Noto Sans Khmer," + titleFont + ",&H00FFFFFF,&H000000FF,&H00000000,&HAA000000,-1,0,0,0,100,100,0,0,1,3,1,8,24,24," + Math.round(height * 0.055) + ",1",
       "", "[Events]", "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text"
     ];
     const assTime = seconds => {
