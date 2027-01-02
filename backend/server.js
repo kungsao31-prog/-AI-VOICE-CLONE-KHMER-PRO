@@ -208,15 +208,15 @@ Input:
 ${JSON.stringify({ segments: sourceSegments })}` }]
   }], "Khmer text translation");
 
-  if (!Array.isArray(translated.segments) || translated.segments.length !== sourceSegments.length) {
-    throw new Error("ការបកប្រែខ្មែរមិនពេញលេញទេ។ សូមសាកល្បងម្ដងទៀត។");
-  }
-  const segments = translated.segments.map((s, i) => ({
-    start: sourceSegments[i].start,
-    end: sourceSegments[i].end,
-    speaker: sourceSegments[i].speaker,
-    gender: sourceSegments[i].gender,
-    text: String(s.text || "").trim()
+  // Gemini may occasionally omit a line in a long response. Keep the original
+  // diarized timeline and repair missing/invalid translations one segment at a time.
+  const translatedRows = Array.isArray(translated.segments) ? translated.segments : [];
+  const segments = sourceSegments.map((source, i) => ({
+    start: source.start,
+    end: source.end,
+    speaker: source.speaker,
+    gender: source.gender,
+    text: String(translatedRows[i]?.text || "").trim()
   }));
   // Repair failed lines individually instead of discarding the entire video job.
   for (let i = 0; i < segments.length; i++) {
