@@ -507,7 +507,7 @@ async function createOcrOverlay(videoPath, duration, width, height, job) {
       const batch = frames.slice(offset, offset + 6);
       const prompt = `Inspect these video frames in order. Timestamps in seconds: ${batch.map(f => f.time).join(", ")}.
 Detect ALL visible non-Khmer writing (Chinese, Thai, Vietnamese, Japanese, Korean, etc.) that is readable. Ignore logos and watermarks only when they contain no readable writing. Do not invent text.
-Return bounding boxes for every readable original text region, normalized from 0 to 1 relative to each full frame. Include the full text plus a generous margin on every side so no original character remains visible. Do not translate it and do not generate replacement text. Every box must include x, y, width, height; sourceText is optional.
+Return bounding boxes for every readable original text region, normalized from 0 to 1 relative to each full frame. Include the full text plus a VERY GENEROUS margin on every side (at least 12% of the box width and height) so no original character or edge is left visible. Track the same text across frames. Do not translate it and do not generate replacement text. Every box must include x, y, width, height; sourceText is optional.
 Return strict JSON only in this exact shape:
 {"frames":[{"time":0.4,"boxes":[{"x":0.1,"y":0.7,"width":0.8,"height":0.1,"sourceText":"visible words"}]}]}
 Include a frame row for each supplied timestamp.`;
@@ -539,21 +539,42 @@ Include a frame row for each supplied timestamp.`;
         }
       }
     }
-    // Solid soft-white cover fully hides the original text; no replacement glyphs are rendered.
-    const filters = [];
-    for (const item of detections) {
-      const x = Math.max(0, item.x - 18);
-      const y = Math.max(0, item.y - 14);
-      const w = Math.max(2, Math.min(width - x, item.w + 36));
-      const h = Math.max(2, Math.min(height - y, item.h + 28));
-      filters.push("drawbox=x=" + x + ":y=" + y + ":w=" + w + ":h=" + h +
-        ":color=white@1.0:t=fill:enable='between(t," + item.start.toFixed(2) + "," + item.end.toFixed(2) + ")'");
+    // Blur only the detected text areas. Enlarged crops ensure every original glyph is concealed.
+    // Each patch is blurred independently and overlaid only during the detected time window.
+    const graph = [];
+    let currentVideo = "[0:v:0]";
+    for (let i = 0; i < detections.length; i++) {
+      const item = detections[i];
+      const marginX = Math.max(24, Math.round(item.w * 0.18));
+      const marginY = Math.max(18, Math.round(item.h * 0.28));
+      let x = Math.max(0, item.x - marginX);
+      let y = Math.max(0, item.y - marginY);
+      let right = Math.min(width, item.x + item.w + marginX);
+      let bottom = Math.min(height, item.y + item.h + marginY);
+      // H.264 4:2:0 crop dimensions and offsets must be even.
+      x = Math.max(0, x - (x % 2));
+      y = Math.max(0, y - (y % 2));
+      let w = Math.max(2, right - x);
+      let h = Math.max(2, bottom - y);
+      w -= w % 2;
+      h -= h % 2;
+      const blurRadius = Math.max(18, Math.min(48, Math.round(Math.min(w, h) * 0.32)));
+      const base = "ocrbase" + i;
+      const source = "ocrsrc" + i;
+      const patch = "ocrblur" + i;
+      const output = "ocrvideo" + i;
+      graph.push(currentVideo + "split=2[" + base + "][" + source + "]");
+      graph.push("[" + source + "]crop=" + w + ":" + h + ":" + x + ":" + y +
+        ",boxblur=" + blurRadius + ":10:2:2[" + patch + "]");
+      graph.push("[" + base + "][" + patch + "]overlay=" + x + ":" + y +
+        ":enable='between(t," + item.start.toFixed(2) + "," + item.end.toFixed(2) + ")'[" + output + "]");
+      currentVideo = "[" + output + "]";
     }
     job.storyTitle = "";
     job.ocrCount = detections.length;
-    job.ocrMode = "opaque-white-source-text-cover";
-    console.log("OCR white source-text cover regions:", detections.length);
-    return { assPath: null, filter: filters.length ? filters.join(",") : "null" };
+    job.ocrMode = "localized-strong-blur";
+    console.log("OCR localized blur regions:", detections.length);
+    return { assPath: null, filter: graph.length ? graph.join(";") + ";" + currentVideo + "null[vout]" : "[0:v:0]null[vout]" };
   } finally {
     for (const name of await fs.promises.readdir(frameDir).catch(() => [])) safeUnlink(path.join(frameDir, name));
     fs.rmdir(frameDir, () => {});
@@ -629,7 +650,7 @@ async function processVideoJob(jobId, inputVideoPath) {
     const filterParts = [];
     const mixInputs = [];
     const scheduledStarts = [];
-    let previousSpeechEnd = 0;
+    const tempoFilters = [];
     // Generate two Khmer Neural TTS segments at a time to reduce total waiting time.
     const generated = new Array(speakerSegments.length);
     let nextTtsIndex = 0;
@@ -653,15 +674,26 @@ async function processVideoJob(jobId, inputVideoPath) {
       const segment = speakerSegments[i];
       const item = generated[i];
       segmentAudioPaths.push(item.segmentPath);
-      const scheduledStart = Math.max(Number(segment.start) || 0, previousSpeechEnd);
+      // Keep the translated line anchored to the original speaker's timestamp.
+      // Speed up longer Khmer lines to fit their original speech window as closely as possible.
+      const scheduledStart = Math.max(0, Number(segment.start) || 0);
+      const targetDuration = Math.max(0.35, (Number(segment.end) || scheduledStart + item.actualDuration) - scheduledStart);
+      const tempoRatio = Math.min(1.6, Math.max(1, item.actualDuration / targetDuration));
+      let remainingTempo = tempoRatio;
+      const tempoParts = [];
+      while (remainingTempo > 2.0) {
+        tempoParts.push("atempo=2.0");
+        remainingTempo /= 2.0;
+      }
+      if (remainingTempo > 1.001) tempoParts.push("atempo=" + remainingTempo.toFixed(4));
+      tempoFilters.push(tempoParts.length ? tempoParts.join(",") + "," : "");
       scheduledStarts.push(scheduledStart);
-      previousSpeechEnd = scheduledStart + item.actualDuration;
     }
     const audioMixArgs = ["-y", "-hide_banner"];
     for (const segmentPath of segmentAudioPaths) audioMixArgs.push("-i", segmentPath);
     speakerSegments.forEach((segment, i) => {
       const delay = Math.max(0, Math.round(scheduledStarts[i] * 1000));
-      filterParts.push("[" + i + ":a]adelay=" + delay + ":all=1,volume=1.0[a" + i + "]");
+      filterParts.push("[" + i + ":a]" + tempoFilters[i] + "adelay=" + delay + ":all=1,volume=1.0[a" + i + "]");
       mixInputs.push("[a" + i + "]");
     });
     filterParts.push(`${mixInputs.join("")}amix=inputs=${mixInputs.length}:duration=longest:dropout_transition=0,alimiter=limit=0.95[outa]`);
@@ -679,10 +711,12 @@ async function processVideoJob(jobId, inputVideoPath) {
         "-y", "-hide_banner",
         "-i", inputVideoPath,
         "-i", dubbedAudioPath,
-        "-map", "0:v:0",
+        ...(ocrOverlay
+          ? ["-filter_complex", ocrOverlay.filter, "-map", "[vout]"]
+          : ["-map", "0:v:0"]),
         "-map", "1:a:0",
         ...(ocrOverlay
-          ? ["-vf", ocrOverlay.filter, "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-pix_fmt", "yuv420p"]
+          ? ["-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-pix_fmt", "yuv420p"]
           : ["-c:v", "copy"]),
         "-c:a", "aac",
         "-b:a", "128k",
@@ -699,20 +733,20 @@ async function processVideoJob(jobId, inputVideoPath) {
         if (job.progress % 2 === 1) console.log("MP4 render progress " + job.progress + "% for job " + jobId);
       });
     } else {
+      const combinedFilters = [];
+      if (sourceHasAudio) {
+        combinedFilters.push("[0:a]volume=0.25[a0];[1:a]apad,volume=1.0[a1];[a0][a1]amix=inputs=2:duration=first:dropout_transition=2[aout]");
+      }
+      if (ocrOverlay) combinedFilters.push(ocrOverlay.filter);
       const renderArgs = [
         "-y", "-hide_banner",
         "-i", inputVideoPath,
         "-i", dubbedAudioPath,
-        ...(sourceHasAudio
-          ? [
-              "-filter_complex",
-              "[0:a]volume=0.25[a0];[1:a]apad,volume=1.0[a1];[a0][a1]amix=inputs=2:duration=first:dropout_transition=2[aout]",
-              "-map", "0:v:0",
-              "-map", "[aout]",
-            ]
-          : ["-map", "0:v:0", "-map", "1:a:0"]),
+        ...(combinedFilters.length ? ["-filter_complex", combinedFilters.join(";")] : []),
+        ...(ocrOverlay ? ["-map", "[vout]"] : ["-map", "0:v:0"]),
+        ...(sourceHasAudio ? ["-map", "[aout]"] : ["-map", "1:a:0"]),
         ...(ocrOverlay
-          ? ["-vf", ocrOverlay.filter, "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-pix_fmt", "yuv420p"]
+          ? ["-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-pix_fmt", "yuv420p"]
           : ["-c:v", "copy"]),
         "-c:a", "aac",
         "-b:a", "128k",
