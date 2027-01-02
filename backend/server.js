@@ -21,6 +21,8 @@ const JOB_TTL_MS = Math.max(10 * 60 * 1000, Number(process.env.JOB_TTL_MS || 2 *
 const MAX_OCR_REGIONS = Math.max(4, Number(process.env.MAX_OCR_REGIONS || 24));
 const KHMER_FONT_NAME = process.env.KHMER_FONT_NAME || "Noto Sans Khmer";
 const KHMER_FONTS_DIR = process.env.KHMER_FONTS_DIR || "/usr/share/fonts";
+const TRANSCRIBE_CHUNK_SECONDS = Math.max(15, Number(process.env.TRANSCRIBE_CHUNK_SECONDS || 30));
+const TTS_CONCURRENCY = Math.max(1, Math.min(5, Number(process.env.TTS_CONCURRENCY || 3)));
 
 function resolveFfmpegBinary() {
   if (process.env.FFMPEG_PATH && fs.existsSync(process.env.FFMPEG_PATH)) {
@@ -199,11 +201,39 @@ function recoverOcrJson(raw) {
   return frames.length ? { frames } : null;
 }
 
-async function callGeminiJson(contents, label) {
+const TRANSCRIPT_RESPONSE_SCHEMA = {
+  type: "OBJECT",
+  properties: {
+    segments: {
+      type: "ARRAY",
+      items: {
+        type: "OBJECT",
+        properties: {
+          start: { type: "NUMBER" },
+          end: { type: "NUMBER" },
+          speaker: { type: "STRING" },
+          gender: { type: "STRING", enum: ["male", "female", "unknown"] },
+          sourceText: { type: "STRING" },
+        },
+        required: ["start", "end", "speaker", "gender", "sourceText"],
+      },
+    },
+  },
+  required: ["segments"],
+};
+
+async function callGeminiJson(contents, label, options = {}) {
   let data = {};
   let response = null;
   const isOcr = label.startsWith("OCR source text cover");
-  const maxAttempts = isOcr ? 3 : 6;
+  const maxAttempts = isOcr ? 4 : 6;
+  const generationConfig = {
+    temperature: 0.1,
+    responseMimeType: "application/json",
+    maxOutputTokens: options.maxOutputTokens || 8192,
+    ...(options.responseSchema ? { responseSchema: options.responseSchema } : {}),
+  };
+
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
     try {
       response = await fetch(
@@ -211,10 +241,7 @@ async function callGeminiJson(contents, label) {
         {
           method: "POST",
           headers: { "Content-Type": "application/json", "x-goog-api-key": process.env.GEMINI_API_KEY },
-          body: JSON.stringify({
-            contents,
-            generationConfig: { temperature: 0.1, responseMimeType: "application/json", maxOutputTokens: 8192 },
-          }),
+          body: JSON.stringify({ contents, generationConfig }),
           signal: AbortSignal.timeout(180000),
         }
       );
@@ -224,7 +251,7 @@ async function callGeminiJson(contents, label) {
       if (!retryable || attempt === maxAttempts - 1) {
         throw new Error(data.error?.message || `Gemini ${label} failed (HTTP ${response.status}).`);
       }
-      const delay = isOcr ? [2500, 5000][attempt] : [5000, 10000, 20000, 35000, 50000][attempt];
+      const delay = isOcr ? [2500, 5000, 9000][attempt] : [4000, 8000, 16000, 28000, 40000][attempt];
       console.warn(`Gemini ${label} unavailable (${response.status}); retry ${attempt + 1}/${maxAttempts - 1} after ${delay}ms`);
       await wait(delay);
     } catch (error) {
@@ -234,7 +261,7 @@ async function callGeminiJson(contents, label) {
       if (attempt === maxAttempts - 1) {
         throw new Error(`មិនអាចភ្ជាប់ Gemini សម្រាប់ ${label} បានទេ បន្ទាប់ពីសាកល្បង ${maxAttempts} ដង។ ${error.message || ""}`);
       }
-      const delay = [5000, 10000, 20000, 35000, 50000][attempt];
+      const delay = [4000, 8000, 16000, 28000, 40000][attempt];
       console.warn(`Gemini network error (${label}); retry ${attempt + 1}/${maxAttempts - 1} after ${delay}ms: ${error.message}`);
       await wait(delay);
     }
@@ -280,7 +307,8 @@ async function transcribeAndDiarizeAudioToKhmer(audioPath, _sourceLanguage = "au
     ? Number(durationMatch[1]) * 3600 + Number(durationMatch[2]) * 60 + Number(durationMatch[3])
     : 0;
   if (!duration) throw new Error("មិនអាចអានរយៈពេលសំឡេងដើមបានទេ។");
-  const CHUNK_SECONDS = 18;
+
+  const CHUNK_SECONDS = TRANSCRIBE_CHUNK_SECONDS;
   const allSegments = [];
   const langHint = "Automatically detect the actual spoken language from this audio. Do not assume a language based on the video, filename, or user settings.";
 
@@ -328,19 +356,21 @@ async function transcribeAndDiarizeAudioToKhmer(audioPath, _sourceLanguage = "au
       let transcriptError = null;
       for (let transcriptAttempt = 0; transcriptAttempt < 3; transcriptAttempt++) {
         try {
-          transcript = await callGeminiJson([{
-            parts: [
-              {
-                text: `Listen carefully to this audio. ${langHint}
-Transcribe only dialogue actually spoken in its ORIGINAL language. Timestamps are seconds relative to this audio chunk.
-Return one valid JSON object, with no markdown or extra text, using exactly this structure:
-{"segments":[{"start":0.0,"end":2.5,"speaker":"speaker_1","gender":"female","sourceText":"exact spoken words"}]}
-Every segment MUST have numeric start and end, a string speaker, gender male or female based on the audible voice, and non-empty sourceText.
-If there is no intelligible speech, return exactly {"segments":[]}.`,
-              },
-              { inlineData: { mimeType: "audio/wav", data: audioBuffer.toString("base64") } },
-            ],
-          }], "audio transcription chunk " + (chunkIndex + 1));
+          transcript = await callGeminiJson(
+            [{
+              parts: [
+                {
+                  text: `Listen carefully to this audio. ${langHint}
+Transcribe only complete dialogue actually spoken in its ORIGINAL language. Timestamps are seconds relative to this audio chunk.
+Return one valid JSON object using {"segments":[{"start":0.0,"end":2.5,"speaker":"speaker_1","gender":"female","sourceText":"exact spoken words"}]}.
+If there is no intelligible speech, return {"segments":[]}.`,
+                },
+                { inlineData: { mimeType: "audio/wav", data: audioBuffer.toString("base64") } },
+              ],
+            }],
+            "audio transcription chunk " + (chunkIndex + 1),
+            { responseSchema: TRANSCRIPT_RESPONSE_SCHEMA, maxOutputTokens: 8192 }
+          );
           if (!Array.isArray(transcript?.segments)) throw new Error("missing segments array");
           break;
         } catch (error) {
@@ -389,7 +419,7 @@ ${JSON.stringify({ segments: sourceSegments })}`,
         } catch (error) {
           translationError = error;
           translated = null;
-          if (translationAttempt < 2) await wait([4000, 10000][translationAttempt]);
+          if (translationAttempt < 2) await wait([2500, 6000][translationAttempt]);
         }
       }
       if (!translated || !Array.isArray(translated.segments) || translated.segments.length !== sourceSegments.length) {
@@ -410,10 +440,8 @@ ${JSON.stringify({ segments: sourceSegments })}`,
           for (let repairAttempt = 0; repairAttempt < 3; repairAttempt++) {
             try {
               const repairPrompt = `Translate this spoken dialogue from ANY language into natural, faithful Cambodian Khmer.
-Identify the source language from the words. Preserve meaning, names and intent.
 Return exactly one JSON object: {"text":"ឃ្លាខ្មែរ"}.
 The text value MUST contain Khmer Unicode letters (U+1780-U+17FF).
-Never copy or transliterate the source language. Do not explain or summarize.
 Dialogue: ${sourceSegments[i].sourceText}`;
               const repaired = await callGeminiJson([{ parts: [{ text: repairPrompt }] }], "single-segment Khmer repair");
               const candidateText = String(repaired?.text || "").trim();
@@ -426,7 +454,7 @@ Dialogue: ${sourceSegments[i].sourceText}`;
               repairError = error;
               console.warn("Khmer repair retry " + (repairAttempt + 1) + "/3: " + error.message);
             }
-            if (!repairedText && repairAttempt < 2) await wait([5000, 12000][repairAttempt]);
+            if (!repairedText && repairAttempt < 2) await wait([3000, 7000][repairAttempt]);
           }
         }
         if (!repairedText) {
@@ -443,8 +471,40 @@ Dialogue: ${sourceSegments[i].sourceText}`;
   return allSegments.sort((a, b) => a.start - b.start);
 }
 
+async function generateKhmerStoryTitle(speakerSegments, fallbackName = "") {
+  const sampleText = (speakerSegments || [])
+    .slice(0, 12)
+    .map((s) => String(s?.text || "").trim())
+    .filter(Boolean)
+    .join(" ")
+    .slice(0, 600);
+
+  if (!process.env.GEMINI_API_KEY || !sampleText) {
+    return "រឿងខ្លីភាសាខ្មែរ";
+  }
+
+  try {
+    const result = await callGeminiJson(
+      [{
+        parts: [{
+          text: `Based on this Khmer video dialogue, create a short, catchy Khmer story/video title (3 to 7 Khmer words, no quotes, no emojis, no punctuation at end).
+Return JSON only: {"title":"ចំណងជើងរឿង"}
+Dialogue: ${sampleText}`,
+        }],
+      }],
+      "Khmer story title",
+      { maxOutputTokens: 256 }
+    );
+    const title = String(result?.title || "").trim().replace(/["""'']/g, "");
+    if (isValidKhmerText(title)) return title.slice(0, 60);
+  } catch (err) {
+    console.warn("Story title fallback:", err.message);
+  }
+  return fallbackName ? "រឿង៖ " + sanitizeDownloadName(fallbackName).slice(0, 24) : "រឿងខ្លីភាសាខ្មែរ";
+}
+
 let lastEdgeTtsRequestAt = 0;
-const EDGE_TTS_MIN_INTERVAL_MS = 1000;
+const EDGE_TTS_MIN_INTERVAL_MS = 600;
 
 async function synthesizeKhmerSpeech(text, voiceId, voiceType = "female") {
   const cleanText = String(text || "").trim().slice(0, 4500);
@@ -498,7 +558,7 @@ async function synthesizeKhmerSpeech(text, voiceId, voiceType = "female") {
         const message = String(error?.message || error);
         const rateLimited = /429|too many requests|unexpected server response/i.test(message);
         if (!rateLimited || attempt === 3) break;
-        const backoff = [8000, 20000, 45000][attempt];
+        const backoff = [6000, 15000, 30000][attempt];
         console.warn("Khmer TTS rate limited; retry " + (attempt + 1) + "/3 after " + backoff + "ms");
         await wait(backoff);
       }
@@ -543,6 +603,32 @@ function mergeOverlappingRegions(regions) {
   return merged.slice(0, MAX_OCR_REGIONS);
 }
 
+function splitLongSegments(segments, maxChars = 72, maxDurationSec = 6.5) {
+  const out = [];
+  for (const seg of segments || []) {
+    const text = String(seg.text || "").trim();
+    const start = Number(seg.start) || 0;
+    const end = Number(seg.end) || start;
+    const dur = end - start;
+    if (!text || dur <= 0) continue;
+
+    if (text.length <= maxChars && dur <= maxDurationSec) {
+      out.push(seg);
+      continue;
+    }
+
+    const parts =
+      text.match(new RegExp(`.{1,${maxChars}}(?:\\s|$)`, "g"))?.map((s) => s.trim()).filter(Boolean) || [text];
+    const step = dur / parts.length;
+    parts.forEach((part, idx) => {
+      const pStart = start + idx * step;
+      const pEnd = idx === parts.length - 1 ? end : start + (idx + 1) * step;
+      out.push({ ...seg, start: pStart, end: Math.max(pStart + 0.2, pEnd), text: part });
+    });
+  }
+  return out;
+}
+
 function formatAssTime(sec) {
   const s = Math.max(0, Number(sec) || 0);
   const h = Math.floor(s / 3600);
@@ -559,10 +645,12 @@ function escapeAssText(text) {
     .replace(/[{}]/g, "");
 }
 
-async function createKhmerAssSubtitles(jobId, speakerSegments, playResX = 1080, playResY = 1920) {
+async function createKhmerAssSubtitles(jobId, speakerSegments, playResX = 1080, playResY = 1920, storyTitle = "", durationSec = 60) {
   const assPath = path.join(OUTPUT_DIR, `${jobId}-khmer.ass`);
-  const fontSize = Math.max(34, Math.round(playResY * 0.04));
-  const marginV = Math.max(70, Math.round(playResY * 0.11));
+  const fontSize = Math.max(34, Math.round(playResY * 0.038));
+  const titleFontSize = Math.max(38, Math.round(playResY * 0.042));
+  const marginV = Math.max(75, Math.round(playResY * 0.11));
+  const titleMarginV = Math.max(70, Math.round(playResY * 0.08));
 
   const header = [
     "[Script Info]",
@@ -575,19 +663,24 @@ async function createKhmerAssSubtitles(jobId, speakerSegments, playResX = 1080, 
     "[V4+ Styles]",
     "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
     `Style: KhmerSub,${KHMER_FONT_NAME},${fontSize},&H00FFFFFF,&H0000FFFF,&H00000000,&HB0000000,-1,0,0,0,100,100,0,0,3,2,0,2,40,40,${marginV},1`,
+    `Style: KhmerTitle,${KHMER_FONT_NAME},${titleFontSize},&H0000D7FF,&H0000FFFF,&H00000000,&HC8000000,-1,0,0,0,100,100,0,0,3,3,0,8,40,40,${titleMarginV},1`,
     "",
     "[Events]",
     "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
   ];
 
-  const events = speakerSegments
-    .filter((seg) => seg && seg.text && seg.end > seg.start)
-    .map((seg) => {
-      const start = formatAssTime(seg.start);
-      const end = formatAssTime(seg.end);
-      const line = escapeAssText(seg.text);
-      return `Dialogue: 0,${start},${end},KhmerSub,,0,0,0,,${line}`;
-    });
+  const events = [];
+  if (storyTitle) {
+    const titleEnd = Math.max(5, Number(durationSec) || 60);
+    events.push(`Dialogue: 1,0:00:00.00,${formatAssTime(titleEnd)},KhmerTitle,,0,0,0,,${escapeAssText(storyTitle)}`);
+  }
+
+  for (const seg of speakerSegments) {
+    if (!seg || !seg.text || seg.end <= seg.start) continue;
+    events.push(
+      `Dialogue: 0,${formatAssTime(seg.start)},${formatAssTime(seg.end)},KhmerSub,,0,0,0,,${escapeAssText(seg.text)}`
+    );
+  }
 
   await fs.promises.writeFile(assPath, [...header, ...events].join("\n"), "utf8");
   return assPath;
@@ -597,9 +690,9 @@ async function createOcrOverlay(videoPath, duration, width, height, job) {
   if (!duration || duration <= 0) return null;
   const frameDir = path.join(OUTPUT_DIR, crypto.randomUUID() + "-ocr-frames");
   fs.mkdirSync(frameDir, { recursive: true });
-  const frameInterval = Math.max(1.5, duration / 24);
+  const frameInterval = Math.max(2.0, duration / 18);
   const sampleTimes = [];
-  for (let time = 0.4; time < duration && sampleTimes.length < 24; time += frameInterval) {
+  for (let time = 0.5; time < duration && sampleTimes.length < 18; time += frameInterval) {
     sampleTimes.push(Number(time.toFixed(2)));
   }
   if (!sampleTimes.length) sampleTimes.push(0);
@@ -610,16 +703,16 @@ async function createOcrOverlay(videoPath, duration, width, height, job) {
       const framePath = path.join(frameDir, "frame-" + i + ".jpg");
       await runFfmpeg([
         "-y", "-hide_banner", "-ss", String(sampleTimes[i]), "-i", videoPath,
-        "-frames:v", "1", "-vf", "scale=768:-2", "-q:v", "4", framePath,
+        "-frames:v", "1", "-vf", "scale=640:-2", "-q:v", "5", framePath,
       ], 45000);
       const bytes = await fs.promises.readFile(framePath);
       if (bytes.length) frames.push({ time: sampleTimes[i], data: bytes.toString("base64") });
     }
-    for (let offset = 0; offset < frames.length; offset += 6) {
-      const batch = frames.slice(offset, offset + 6);
+    for (let offset = 0; offset < frames.length; offset += 9) {
+      const batch = frames.slice(offset, offset + 9);
       const prompt = `Inspect these video frames in order. Timestamps in seconds: ${batch.map((f) => f.time).join(", ")}.
 Detect ALL visible non-Khmer writing that is readable. Return bounding boxes normalized 0..1 with generous margin.
-Return strict JSON only: {"frames":[{"time":0.4,"boxes":[{"x":0.1,"y":0.7,"width":0.8,"height":0.1}]}]}`;
+Return strict JSON only: {"frames":[{"time":0.5,"boxes":[{"x":0.1,"y":0.7,"width":0.8,"height":0.1}]}]}`;
       const parts = [{ text: prompt }];
       for (const frame of batch) {
         parts.push({ text: "FRAME_TIME_SECONDS=" + frame.time });
@@ -627,7 +720,7 @@ Return strict JSON only: {"frames":[{"time":0.4,"boxes":[{"x":0.1,"y":0.7,"width
       }
       let result;
       try {
-        result = await callGeminiJson([{ parts }], "OCR source text cover " + (Math.floor(offset / 6) + 1));
+        result = await callGeminiJson([{ parts }], "OCR source text cover " + (Math.floor(offset / 9) + 1));
       } catch (error) {
         console.warn("OCR batch skipped after Gemini failure:", error.message);
         continue;
@@ -680,7 +773,6 @@ Return strict JSON only: {"frames":[{"time":0.4,"boxes":[{"x":0.1,"y":0.7,"width
       graph.push("[" + base + "][" + patch + "]overlay=" + x + ":" + y + ":enable='between(t," + item.start.toFixed(2) + "," + item.end.toFixed(2) + ")'[" + output + "]");
       currentVideo = "[" + output + "]";
     }
-    job.storyTitle = "";
     job.ocrCount = detections.length;
     job.ocrMode = "localized-strong-blur";
     return {
@@ -720,28 +812,47 @@ async function processVideoJob(jobId, inputVideoPath) {
 
     job.status = "translating";
     job.progress = 35;
-    job.message = "កំពុងស្តាប់ បកប្រែ និងសម្គាល់សំឡេងប្រុស/ស្រីតាមតួអង្គ...";
-    const speakerSegments = await transcribeAndDiarizeAudioToKhmer(extractedAudioPath, job.sourceLanguage);
+    job.message = "កំពុងស្តាប់ បកប្រែ និងបង្កើតចំណងជើងរឿងខ្មែរ...";
+
+    const videoProbePromise = runFfmpeg(
+      ["-hide_banner", "-i", inputVideoPath, "-map", "0:v:0", "-frames:v", "1", "-f", "null", "-"],
+      60000
+    );
+
+    const [speakerSegments, videoProbe] = await Promise.all([
+      transcribeAndDiarizeAudioToKhmer(extractedAudioPath, job.sourceLanguage),
+      videoProbePromise,
+    ]);
+
     job.translatedText = speakerSegments.map((s) => s.text).join(" ");
     job.speakerCount = new Set(speakerSegments.map((s) => s.speaker)).size;
     job.segmentCount = speakerSegments.length;
 
-    const videoProbe = await runFfmpeg(["-hide_banner", "-i", inputVideoPath, "-map", "0:v:0", "-frames:v", "1", "-f", "null", "-"], 60000);
+    const storyTitle = await generateKhmerStoryTitle(speakerSegments, job.originalName);
+    job.storyTitle = storyTitle;
+
     const videoSize = videoProbe.match(/Video:.*?(\d{2,5})x(\d{2,5})/s);
     if (!videoSize) throw new Error("មិនអាចអានទំហំរូបភាពវីដេអូបានទេ។");
     const videoWidth = Number(videoSize[1]);
     const videoHeight = Number(videoSize[2]);
 
-    if (job.translateOnScreenText) {
-      job.status = "ocr_translating";
-      job.progress = 40;
-      job.message = "កំពុងស្គាល់អក្សរលើវីដេអូ និងរៀបចំបិទអក្សរដើម...";
-      ocrOverlay = await createOcrOverlay(inputVideoPath, Number(sourceDuration) || 0, videoWidth, videoHeight, job);
-    }
+    const balancedSegments = splitLongSegments(speakerSegments);
 
-    if (job.burnKhmerSubtitles !== false) {
-      assPath = await createKhmerAssSubtitles(jobId, speakerSegments, videoWidth, videoHeight);
-    }
+    const ocrPromise = job.translateOnScreenText
+      ? (async () => {
+          job.status = "ocr_translating";
+          job.progress = 42;
+          job.message = "កំពុងស្គាល់អក្សរលើវីដេអូ និងរៀបចំបិទអក្សរដើម...";
+          return createOcrOverlay(inputVideoPath, Number(sourceDuration) || 0, videoWidth, videoHeight, job);
+        })()
+      : Promise.resolve(null);
+
+    const assPromise =
+      job.burnKhmerSubtitles !== false
+        ? createKhmerAssSubtitles(jobId, balancedSegments, videoWidth, videoHeight, storyTitle, Number(sourceDuration) || 60)
+        : Promise.resolve(null);
+
+    [ocrOverlay, assPath] = await Promise.all([ocrPromise, assPromise]);
 
     job.status = "generating_speech";
     segmentAudioPaths = [];
@@ -763,11 +874,11 @@ async function processVideoJob(jobId, inputVideoPath) {
         await fs.promises.writeFile(segmentPath, audioBuffer);
         const actualDuration = await getAudioDurationSeconds(segmentPath);
         generated[i] = { segmentPath, actualDuration, gender };
-        job.progress = Math.min(78, 42 + Math.round((generated.filter(Boolean).length / speakerSegments.length) * 34));
+        job.progress = Math.min(78, 48 + Math.round((generated.filter(Boolean).length / speakerSegments.length) * 28));
         job.message = "កំពុងបង្កើតសំឡេងខ្មែរ " + generated.filter(Boolean).length + "/" + speakerSegments.length + "...";
       }
     }
-    await Promise.all(Array.from({ length: Math.min(2, speakerSegments.length) }, () => ttsWorker()));
+    await Promise.all(Array.from({ length: Math.min(TTS_CONCURRENCY, speakerSegments.length) }, () => ttsWorker()));
 
     for (let i = 0; i < speakerSegments.length; i++) {
       const segment = speakerSegments[i];
@@ -812,10 +923,32 @@ async function processVideoJob(jobId, inputVideoPath) {
       combinedFilters.push(ocrOverlay.filter);
       videoOutputLabel = "[vout]";
     }
+    if (job.manualBlurBox) {
+      const mb = job.manualBlurBox;
+      let bx = Math.max(0, Math.round(mb.x * videoWidth));
+      let by = Math.max(0, Math.round(mb.y * videoHeight));
+      let bw = Math.max(4, Math.round(mb.width * videoWidth));
+      let bh = Math.max(4, Math.round(mb.height * videoHeight));
+      bx -= bx % 2;
+      by -= by % 2;
+      bw -= bw % 2;
+      bh -= bh % 2;
+      if (bx + bw > videoWidth) bw = videoWidth - bx - ((videoWidth - bx) % 2);
+      if (by + bh > videoHeight) bh = videoHeight - by - ((videoHeight - by) % 2);
+      const blurRadius = Math.max(16, Math.min(40, Math.round(Math.min(bw, bh) * 0.28)));
+      const inputLabel = videoOutputLabel || "[0:v:0]";
+      combinedFilters.push(
+        `${inputLabel}split=2[mb_base][mb_src];` +
+        `[mb_src]crop=${bw}:${bh}:${bx}:${by},boxblur=${blurRadius}:4:2:2[mb_patch];` +
+        `[mb_base][mb_patch]overlay=${bx}:${by}[vmb]`
+      );
+      videoOutputLabel = "[vmb]";
+    }
     if (assPath) {
       const escapedAss = assPath.replace(/\\/g, "/").replace(/:/g, "\\:").replace(/'/g, "\\'");
+      const escapedFontsDir = KHMER_FONTS_DIR.replace(/\\/g, "/").replace(/:/g, "\\:").replace(/'/g, "\\'");
       const inputLabel = videoOutputLabel || "[0:v:0]";
-      combinedFilters.push(`${inputLabel}ass='${escapedAss}':fontsdir=${KHMER_FONTS_DIR}[vsub]`);
+      combinedFilters.push(`${inputLabel}ass='${escapedAss}':fontsdir='${escapedFontsDir}'[vsub]`);
       videoOutputLabel = "[vsub]";
     }
 
@@ -828,7 +961,7 @@ async function processVideoJob(jobId, inputVideoPath) {
       ...(videoOutputLabel ? ["-map", videoOutputLabel] : ["-map", "0:v:0"]),
       ...(!job.replaceOriginalAudio && sourceHasAudio ? ["-map", "[aout]"] : ["-map", "1:a:0"]),
       ...(needsVideoReencode
-        ? ["-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-pix_fmt", "yuv420p"]
+        ? ["-c:v", "libx264", "-preset", "ultrafast", "-crf", "23", "-pix_fmt", "yuv420p"]
         : ["-c:v", "copy"]),
       "-c:a", "aac",
       "-b:a", "128k",
@@ -1105,6 +1238,18 @@ app.post("/api/jobs", (req, res) => {
       return res.status(400).json({ ok: false, error: "សូមបង្កើត Human Voice Clone ដោយផ្ទុកសំឡេងគំរូជាមុនសិន។" });
     }
 
+    let manualBlurBox = null;
+    if (req.body.manualBlurBox) {
+      try {
+        const parsed = JSON.parse(String(req.body.manualBlurBox));
+        const x = Math.max(0, Math.min(0.95, Number(parsed.x) || 0));
+        const y = Math.max(0, Math.min(0.95, Number(parsed.y) || 0));
+        const width = Math.max(0.05, Math.min(1 - x, Number(parsed.width) || 0));
+        const height = Math.max(0.04, Math.min(1 - y, Number(parsed.height) || 0));
+        manualBlurBox = { x, y, width, height };
+      } catch {}
+    }
+
     const aiVoice2Fallback = useAiVoice2 && !AI_VOICE_2_ID;
     const voiceMode = useHumanVoice ? "clone" : useAiVoice2 ? (aiVoice2Fallback ? "ai1_fallback" : "ai2") : "ai1";
     const selectedVoiceId = useHumanVoice
@@ -1135,6 +1280,8 @@ app.post("/api/jobs", (req, res) => {
       translateOnScreenText: req.body.translateOnScreenText === "true",
       burnKhmerSubtitles: req.body.burnKhmerSubtitles !== "false",
       replaceOriginalAudio: req.body.replaceOriginalAudio !== "false",
+      manualBlurBox,
+      storyTitle: null,
       translatedText: null,
       downloadUrl: null,
       error: null,
