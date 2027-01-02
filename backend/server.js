@@ -194,7 +194,7 @@ async function transcribeAndDiarizeAudioToKhmer(audioPath, sourceLanguage = "aut
     : 0;
   if (!duration) throw new Error("មិនអាចអានរយៈពេលសំឡេងដើមបានទេ។");
   // Short chunks keep Gemini's structured response below its output-token limit.
-  const CHUNK_SECONDS = 45;
+  const CHUNK_SECONDS = 20;
   const allSegments = [];
   const langHint = sourceLanguage && sourceLanguage !== "auto"
     ? "The source language is " + sourceLanguage + "."
