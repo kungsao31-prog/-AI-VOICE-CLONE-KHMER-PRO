@@ -695,17 +695,19 @@ app.post("/api/voices/clone", (req, res) => {
     let rawPath = "";
     let mp3Path = "";
     try {
-      if (!process.env.ELEVENLABS_API_KEY)
+      if (!process.env.ELEVENLABS_API_KEY) {
         return res.status(503).json({ ok: false, error: "សូមកំណត់ ELEVENLABS_API_KEY នៅ Render ជាមុនសិន។" });
-      if (req.body?.voiceConsent !== "true")
+      }
+      if (req.body?.voiceConsent !== "true") {
         return res.status(403).json({ ok: false, error: "ត្រូវមានការយល់ព្រមច្បាស់លាស់ពីម្ចាស់សំឡេងជាមុនសិន។" });
-      if (!req.file)
+      }
+      if (!req.file) {
         return res.status(400).json({ ok: false, error: "សូមផ្ទុកឯកសារសំឡេងគំរូ ឬថតសំឡេងម្ចាស់សំឡេងជាមុនសិន។" });
+      }
 
-      // Android WebView recordings are commonly audio/webm (Opus). Normalize all
-      // accepted samples to mono MP3 before sending them to the voice-clone API.
       await fs.promises.mkdir(UPLOAD_DIR, { recursive: true });
-      rawPath = path.join(UPLOAD_DIR, crypto.randomUUID() + "-voice-sample" + (path.extname(req.file.originalname || "") || ".webm"));
+      const ext = path.extname(req.file.originalname || "") || ".webm";
+      rawPath = path.join(UPLOAD_DIR, crypto.randomUUID() + "-voice-sample" + ext);
       mp3Path = path.join(UPLOAD_DIR, crypto.randomUUID() + "-voice-sample.mp3");
       await fs.promises.writeFile(rawPath, req.file.buffer);
       await runFfmpeg([
@@ -713,8 +715,52 @@ app.post("/api/voices/clone", (req, res) => {
         "-ar", "44100", "-b:a", "128k", mp3Path
       ], 90000);
       const normalizedAudio = await fs.promises.readFile(mp3Path);
-      if (!normalizedAudio.length) throw new Error("មិនអាចបម្លែងសំឡេងគំរូទៅជា MP3 បានទេ។");
+      if (!normalizedAudio.length) {
+        throw new Error("មិនអាចបម្លែងសំឡេងគំរូទៅជា MP3 បានទេ។");
+      }
 
+      const form = new FormData();
+      form.append("name", String(req.body?.name || "Khmer Authorized Voice").trim().slice(0, 80));
+      form.append("description", "Voice clone created with explicit voice-owner consent.");
+      form.append("files", new Blob([normalizedAudio], { type: "audio/mpeg" }), "authorized-voice-sample.mp3");
+
+      const upstream = await fetch("https://api.elevenlabs.io/v1/voices/add", {
+        method: "POST",
+        headers: { "xi-api-key": process.env.ELEVENLABS_API_KEY },
+        body: form,
+        signal: AbortSignal.timeout(120000),
+      });
+      const data = await upstream.json().catch(() => ({}));
+      if (!upstream.ok) {
+        const detail = typeof data.detail === "string"
+          ? data.detail
+          : (data.detail?.message || data.detail?.status || "");
+        return res.status(upstream.status).json({
+          ok: false,
+          error: detail || data.message || "ElevenLabs មិនអាចបង្កើត Voice Clone បានទេ។ សូមពិនិត្យគុណភាពសំឡេង និងគម្រោងគណនី។",
+        });
+      }
+      if (!data.voice_id) {
+        throw new Error("ElevenLabs មិនបានផ្ញើ Voice ID ត្រឡប់មកវិញទេ។");
+      }
+      return res.status(201).json({
+        ok: true,
+        voiceId: data.voice_id,
+        requiresVerification: Boolean(data.requires_verification),
+        message: "បានបង្កើត Voice Clone ពីសំឡេងដែលម្ចាស់បានអនុញ្ញាត។",
+      });
+    } catch (error) {
+      console.error("Voice clone error:", error);
+      return res.status(500).json({
+        ok: false,
+        error: error.message || "មានបញ្ហាក្នុងការបង្កើត Voice Clone។",
+      });
+    } finally {
+      if (rawPath) safeUnlink(rawPath);
+      if (mp3Path) safeUnlink(mp3Path);
+    }
+  });
+});
 
 app.post("/api/speech", async (req, res) => {
   try {
