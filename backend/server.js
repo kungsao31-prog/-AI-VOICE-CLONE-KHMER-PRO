@@ -194,7 +194,7 @@ async function transcribeAndDiarizeAudioToKhmer(audioPath, sourceLanguage = "aut
     : 0;
   if (!duration) throw new Error("មិនអាចអានរយៈពេលសំឡេងដើមបានទេ។");
   // Short chunks keep Gemini's structured response below its output-token limit.
-  const CHUNK_SECONDS = 20;
+  const CHUNK_SECONDS = 12;
   const allSegments = [];
   const langHint = sourceLanguage && sourceLanguage !== "auto"
     ? "The source language is " + sourceLanguage + "."
@@ -210,32 +210,49 @@ async function transcribeAndDiarizeAudioToKhmer(audioPath, sourceLanguage = "aut
       const audioBuffer = await fs.promises.readFile(chunkPath);
       if (!audioBuffer.length) continue;
 
-      const transcript = await callGeminiJson([{
-        parts: [
-          { text: `Listen carefully to this audio. ${langHint}
-Transcribe spoken dialogue in its ORIGINAL language, not Khmer. Identify speakers and approximate timestamps relative to the beginning of this audio chunk.
-Return only JSON:
-{"segments":[{"start":0.0,"end":2.5,"speaker":"speaker_1","gender":"female","sourceText":"exact words spoken"}]}
-Rules:
-- Keep sourceText in the language actually spoken. Never invent or translate words.
-- Keep speaker IDs consistent within this chunk. gender must be male, female, or unknown.
-- Split at speaker changes and sentence boundaries.
-- Exclude music and sound effects. Do not summarize.
-- Return an empty array only when there is no speech.` },
-          { inlineData: { mimeType: "audio/mp3", data: audioBuffer.toString("base64") } }
-        ]
-      }], "audio transcription chunk " + (chunkIndex + 1));
-
-      if (!Array.isArray(transcript.segments)) {
-        throw new Error("Gemini មិនបានផ្តល់បញ្ជីសំឡេងត្រឹមត្រូវនៅផ្នែកទី " + (chunkIndex + 1) + " ទេ។");
+      let transcript = null;
+      let transcriptError = null;
+      for (let transcriptAttempt = 0; transcriptAttempt < 3; transcriptAttempt++) {
+        try {
+          transcript = await callGeminiJson([{
+            parts: [
+              { text: `Listen carefully to this audio. ${langHint}
+Transcribe only dialogue actually spoken in its ORIGINAL language. Timestamps are seconds relative to this audio chunk.
+Return one valid JSON object, with no markdown or extra text, using exactly this structure:
+{"segments":[{"start":0.0,"end":2.5,"speaker":"speaker_1","gender":"female","sourceText":"exact spoken words"}]}
+Every segment MUST have numeric start and end, a string speaker, gender male/female/unknown, and non-empty sourceText.
+If there is no intelligible speech, return exactly {"segments":[]}. Never omit the segments array. Never invent dialogue. Split at speaker changes and sentence boundaries; exclude music and sound effects.` },
+              { inlineData: { mimeType: "audio/mp3", data: audioBuffer.toString("base64") } }
+            ]
+          }], "audio transcription chunk " + (chunkIndex + 1));
+          if (!Array.isArray(transcript?.segments)) {
+            throw new Error("missing segments array");
+          }
+          break;
+        } catch (error) {
+          transcriptError = error;
+          transcript = null;
+          console.warn("Gemini transcription chunk " + (chunkIndex + 1) + " invalid; retry " + (transcriptAttempt + 1) + "/3: " + error.message);
+          if (transcriptAttempt < 2) await wait([1500, 4000][transcriptAttempt]);
+        }
       }
-      const sourceSegments = transcript.segments.map((item, i) => ({
-        start: offset + Math.max(0, Number(item.start) || 0),
-        end: offset + Math.max(0, Number(item.end) || 0),
-        speaker: "chunk" + chunkIndex + "_" + String(item.speaker || ("speaker_" + (i + 1))),
-        gender: ["male", "female"].includes(String(item.gender).toLowerCase()) ? String(item.gender).toLowerCase() : "unknown",
-        sourceText: String(item.sourceText || item.text || "").trim()
-      })).filter(item => item.sourceText && item.end > item.start);
+      if (!transcript || !Array.isArray(transcript.segments)) {
+        throw new Error("Gemini មិនបានផ្តល់បញ្ជីសំឡេងត្រឹមត្រូវនៅផ្នែកទី " + (chunkIndex + 1) + " បន្ទាប់ពីសាកល្បង 3 ដង។ " + (transcriptError?.message || ""));
+      }
+      const sourceSegments = transcript.segments.map((item, i) => {
+        if (!item || typeof item !== "object") return null;
+        const localStart = Number(item.start);
+        const localEnd = Number(item.end);
+        const sourceText = String(item.sourceText || item.text || "").trim();
+        if (!Number.isFinite(localStart) || !Number.isFinite(localEnd) || localEnd <= localStart || !sourceText) return null;
+        return {
+          start: offset + Math.max(0, localStart),
+          end: offset + Math.min(CHUNK_SECONDS, Math.max(localStart, localEnd)),
+          speaker: "chunk" + chunkIndex + "_" + String(item.speaker || ("speaker_" + (i + 1))),
+          gender: ["male", "female"].includes(String(item.gender || "").toLowerCase()) ? String(item.gender).toLowerCase() : "unknown",
+          sourceText
+        };
+      }).filter(Boolean);
       if (!sourceSegments.length) continue;
 
       const translated = await callGeminiJson([{
