@@ -441,17 +441,11 @@ function addCompletedResult(result, index) {
   row.className = "batch-result-row";
   const label = document.createElement("span");
   label.textContent = "✓ " + (index + 1) + ". " + result.file.name + " · បានបកប្រែរួច";
-  const player = document.createElement("video");
-  player.controls = true;
-  player.playsInline = true;
-  player.preload = "metadata";
-  player.src = result.backend + "/api/jobs/" + encodeURIComponent(result.jobId) + "/stream";
-  player.className = "batch-result-player";
   const link = document.createElement("a");
   link.href = result.backend + (result.job.downloadUrl || ("/api/jobs/" + encodeURIComponent(result.jobId) + "/download"));
   link.download = result.file.name.replace(/\\.[^.]+$/, "") + "-khmer.mp4";
   link.textContent = "ទាញយក MP4 ↓";
-  row.append(label, player, link);
+  row.append(label, link);
   list.append(row);
 }
 startButton.addEventListener("click", async () => {
