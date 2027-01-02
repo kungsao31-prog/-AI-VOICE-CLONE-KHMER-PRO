@@ -196,3 +196,6 @@ html,body{width:100%;max-width:100%;overflow-x:hidden}
   #output-wrap{padding:8px}
   #output-preview{width:min(100%,200px);max-height:52svh}
 }
+
+/* Hide the duplicate batch-results panel; keep its DOM for progress bookkeeping. */
+#batch-results-wrap{display:none!important}
