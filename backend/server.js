@@ -119,11 +119,11 @@ function runFfmpeg(args, timeoutMs = 120000, onProgress = null) {
     child.stdout.on("data", (chunk) => {
       if (!onProgress) return;
       stdoutBuffer = (stdoutBuffer + chunk.toString()).slice(-4000);
-      const lines = stdoutBuffer.split(/\\r?\\n/);
+      const lines = stdoutBuffer.split(/\r?\n/);
       stdoutBuffer = lines.pop() || "";
       for (const line of lines) {
         // FFmpeg versions may emit out_time_us or legacy out_time_ms; both are microseconds.
-        const match = line.match(/^out_time_(?:us|ms)=(\\d+)/);
+        const match = line.match(/^out_time_(?:us|ms)=(\d+)/);
         if (match) onProgress(Number(match[1]));
       }
     });
@@ -167,7 +167,7 @@ async function callGeminiJson(contents, label) {
   }
   const candidate = data.candidates?.[0];
   const raw = candidate?.content?.parts?.map(p => p.text || "").join("").trim() || "";
-  const cleaned = raw.replace(/^\\s*```(?:json)?\\s*/i, "").replace(/\\s*```\\s*$/, "").trim();
+  const cleaned = raw.replace(/^\s*```(?:json)?\s*/i, "").replace(/\s*```\s*$/, "").trim();
   try { return JSON.parse(cleaned); }
   catch {
     const first = cleaned.indexOf("{");
@@ -337,9 +337,18 @@ async function synthesizeKhmerSpeech(text, voiceId, voiceType = "female") {
   if (!cleanText || !isValidKhmerText(cleanText)) {
     throw new Error("អត្ថបទសម្រាប់បង្កើតសំឡេងមិនមែនជាភាសាខ្មែរត្រឹមត្រូវទេ។");
   }
-  // Use the selected ElevenLabs Voice ID for an authorized clone or configured AI voice.
-  if (voiceId && process.env.ELEVENLABS_API_KEY) {
-    const response = await fetch("https://api.elevenlabs.io/v1/text-to-speech/" + encodeURIComponent(voiceId) + "?output_format=mp3_44100_128", {
+  // Prefer an explicitly selected/authorized voice. Otherwise select a matching male/female voice from the connected ElevenLabs account.
+  let selectedVoiceId = String(voiceId || "").trim();
+  if (!selectedVoiceId && process.env.ELEVENLABS_API_KEY) {
+    try {
+      selectedVoiceId = await chooseAccountVoiceId(voiceType);
+    } catch (error) {
+      console.warn("Automatic ElevenLabs voice selection unavailable; using fallback TTS:", error.message);
+      selectedVoiceId = DEFAULT_VOICE_ID;
+    }
+  }
+  if (selectedVoiceId && process.env.ELEVENLABS_API_KEY) {
+    const response = await fetch("https://api.elevenlabs.io/v1/text-to-speech/" + encodeURIComponent(selectedVoiceId) + "?output_format=mp3_44100_128", {
       method: "POST",
       headers: { "xi-api-key": process.env.ELEVENLABS_API_KEY, "Content-Type": "application/json", "Accept": "audio/mpeg" },
       body: JSON.stringify({ text: cleanText, model_id: ELEVENLABS_MODEL, voice_settings: { stability: 0.5, similarity_boost: 0.75 } }),
@@ -960,7 +969,7 @@ app.post("/api/jobs", (req, res) => {
       ? requestedVoiceId
       : useAiVoice2 && !aiVoice2Fallback
         ? AI_VOICE_2_ID
-        : DEFAULT_VOICE_ID;
+        : ""; // AI Voice 1 auto-selects a male/female voice from the ElevenLabs account.
     const jobId = crypto.randomUUID();
     const job = {
       id: jobId,
