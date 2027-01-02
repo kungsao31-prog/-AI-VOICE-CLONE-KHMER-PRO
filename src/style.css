@@ -172,3 +172,27 @@ footer{padding:22px 0 30px;color:#89a6bf}
 .batch-result-row{min-width:0;align-items:center;flex-wrap:wrap;padding:9px 2px}
 .batch-result-row span{min-width:0;flex:1 1 150px;overflow-wrap:anywhere;font-size:11px}
 .batch-result-row a{flex:0 0 auto;padding:8px 10px;border:1px solid #347b79;border-radius:9px;background:#0c2b35;font-size:11px}
+
+
+/* Android compact 9:16 result preview — presentation-only */
+html,body{width:100%;max-width:100%;overflow-x:hidden}
+.shell{width:min(calc(100% - 18px),600px);max-width:600px}
+#output-wrap{width:100%;max-width:100%;min-width:0;overflow:hidden;padding:10px}
+#output-preview{
+  display:block;
+  width:min(100%,220px);
+  height:auto;
+  max-width:100%;
+  max-height:55svh;
+  aspect-ratio:9/16;
+  object-fit:contain;
+  margin:0 auto;
+}
+#output-wrap .preview-caption{flex-wrap:wrap}
+#translated-text{max-height:5.2em;overflow:auto;overflow-wrap:anywhere}
+@media(max-width:380px){
+  .shell{width:calc(100% - 14px)}
+  .panel{padding:12px}
+  #output-wrap{padding:8px}
+  #output-preview{width:min(100%,200px);max-height:52svh}
+}
