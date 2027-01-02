@@ -200,7 +200,8 @@ async function transcribeAndDiarizeAudioToKhmer(audioPath, sourceLanguage = "aut
     ? "The source language is " + sourceLanguage + "."
     : "Detect the spoken language automatically.";
 
-  for (let offset = 0, chunkIndex = 0; offset < duration; offset += CHUNK_SECONDS, chunkIndex++) {
+  // Ignore a trailing fragment shorter than 250 ms; it cannot contain a usable speech segment and FFmpeg emits an empty WAV header for it.
+  for (let offset = 0, chunkIndex = 0; offset + 0.25 <= duration; offset += CHUNK_SECONDS, chunkIndex++) {
     const chunkPath = path.join(OUTPUT_DIR, crypto.randomUUID() + "-transcribe-chunk.wav");
     try {
       // Use uncompressed PCM WAV for Gemini; MP3 segments can occasionally be rejected as malformed.
@@ -211,7 +212,8 @@ async function transcribeAndDiarizeAudioToKhmer(audioPath, sourceLanguage = "aut
           safeUnlink(chunkPath);
           const chunkDuration = Math.min(CHUNK_SECONDS, duration - offset);
           if (!Number.isFinite(chunkDuration) || chunkDuration < 0.25) {
-            throw new Error("Audio chunk duration is too short at offset " + offset + "s (duration=" + duration + "s).");
+            // Safety guard for a tiny trailing fragment; skip it rather than sending an empty WAV to Gemini.
+            break;
           }
           const ffmpegDetails = await runFfmpeg([
             "-y", "-hide_banner", "-i", audioPath,
