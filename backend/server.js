@@ -214,9 +214,9 @@ async function transcribeAndDiarizeAudioToKhmer(audioPath, sourceLanguage = "aut
   // Short chunks keep Gemini's structured response below its output-token limit.
   const CHUNK_SECONDS = 12;
   const allSegments = [];
-  const langHint = sourceLanguage && sourceLanguage !== "auto"
-    ? "The source language is " + sourceLanguage + "."
-    : "Detect the spoken language automatically.";
+  // The user does not need to know or select the source language.
+  // Always identify the spoken language from the audio itself.
+  const langHint = "Automatically detect the actual spoken language from this audio. Do not assume a language based on the video, filename, or user settings.";
 
   // Ignore a trailing fragment shorter than 250 ms; it cannot contain a usable speech segment and FFmpeg emits an empty WAV header for it.
   for (let offset = 0, chunkIndex = 0; offset + 0.25 <= duration; offset += CHUNK_SECONDS, chunkIndex++) {
@@ -344,15 +344,20 @@ Input:
         text: String(translated.segments[i]?.text || "").trim()
       }));
       for (let i = 0; i < segments.length; i++) {
-        if (isValidKhmerText(segments[i].text)) continue;
-        let repairedText = "";
-        let repairError = null;
-        for (let repairAttempt = 0; repairAttempt < 3; repairAttempt++) {
+       // Retry a failed/foreign-script translation with explicit Khmer-only instructions.
+        for (let repairAttempt = 0; repairAttempt < 6; repairAttempt++) {
           try {
+            const repairPrompt = repairAttempt < 3
+              ? \`Translate this spoken dialogue from ANY language into natural, faithful spoken Khmer.
+The speaker's language is not known; identify it from the words. Return JSON only: {"text":"ឃ្លាខ្មែរ"}.
+The value MUST contain Khmer Unicode letters (U+1780-U+17FF). Never copy the source language, never transliterate it, and do not explain.
+Dialogue: \${sourceSegments[i].sourceText}\`
+              : \`You are a professional multilingual Khmer translator. Translate the following dialogue into fluent Cambodian Khmer, preserving meaning, names and intent.
+Return exactly one JSON object: {"text":"សូមបញ្ចូលការបកប្រែជាភាសាខ្មែរ"}.
+Do not return English, Chinese, Thai, or any other source-language text. The text field must contain Khmer script.
+Original dialogue: \${sourceSegments[i].sourceText}\`;
             const repaired = await callGeminiJson([{
-              parts: [{ text: \`Translate this spoken dialogue into natural Khmer. The output MUST contain Khmer letters. Return JSON only in this exact format: {"text":"ឃ្លាខ្មែរ"}.
-Do not repeat the original language. Do not explain. Preserve the meaning and names.
-Dialogue: \${sourceSegments[i].sourceText}\` }]
+              parts: [{ text: repairPrompt }]
             }], "single-segment Khmer repair");
             const candidateText = String(repaired?.text || "").trim();
             if (isValidKhmerText(candidateText)) {
@@ -362,7 +367,10 @@ Dialogue: \${sourceSegments[i].sourceText}\` }]
             repairError = new Error("Gemini returned text without Khmer script.");
           } catch (error) {
             repairError = error;
-            console.warn("Khmer repair retry " + (repairAttempt + 1) + "/3: " + error.message);
+            console.warn("Khmer repair retry " + (repairAttempt + 1) + "/6: " + error.message);
+          }
+          if (repairAttempt < 5) await wait([4000, 8000, 15000, 25000, 40000][repairAttempt]);
+        }+ "/3: " + error.message);
           }
           if (repairAttempt < 2) await wait([3000, 8000][repairAttempt]);
         }
