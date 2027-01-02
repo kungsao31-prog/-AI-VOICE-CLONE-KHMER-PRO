@@ -4,8 +4,8 @@ import multer from "multer";
 import path from "node:path";
 import fs from "node:fs";
 import crypto from "node:crypto";
-import { spawn } from "node:child_process";
-import ffmpegPath from "ffmpeg-static";
+import { spawn, execFileSync } from "node:child_process";
+import ffmpegStaticPath from "ffmpeg-static";
 import { EdgeTTS } from "node-edge-tts";
 
 const app = express();
@@ -19,6 +19,23 @@ const DEFAULT_VOICE_ID = process.env.ELEVENLABS_DEFAULT_VOICE_ID || "";
 const AI_VOICE_2_ID = process.env.ELEVENLABS_AI_VOICE_2_ID || "";
 const JOB_TTL_MS = Math.max(10 * 60 * 1000, Number(process.env.JOB_TTL_MS || 2 * 60 * 60 * 1000));
 const MAX_OCR_REGIONS = Math.max(4, Number(process.env.MAX_OCR_REGIONS || 24));
+const KHMER_FONT_NAME = process.env.KHMER_FONT_NAME || "Noto Sans Khmer";
+const KHMER_FONTS_DIR = process.env.KHMER_FONTS_DIR || "/usr/share/fonts";
+
+function resolveFfmpegBinary() {
+  if (process.env.FFMPEG_PATH && fs.existsSync(process.env.FFMPEG_PATH)) {
+    return process.env.FFMPEG_PATH;
+  }
+  try {
+    const sysBin = execFileSync("which", ["ffmpeg"], { encoding: "utf8" }).trim();
+    if (sysBin && fs.existsSync(sysBin)) return sysBin;
+  } catch {}
+  if (ffmpegStaticPath && fs.existsSync(ffmpegStaticPath)) return ffmpegStaticPath;
+  return "";
+}
+
+const ffmpegPath = resolveFfmpegBinary();
+const ffmpegAvailable = Boolean(ffmpegPath && fs.existsSync(ffmpegPath));
 
 let elevenVoicesCache = { expiresAt: 0, voices: [] };
 async function getElevenLabsVoices() {
@@ -94,7 +111,6 @@ const audioUpload = multer({
 });
 
 const jobs = new Map();
-const ffmpegAvailable = Boolean(ffmpegPath && fs.existsSync(ffmpegPath));
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 function safeUnlink(filePath) {
@@ -527,6 +543,56 @@ function mergeOverlappingRegions(regions) {
   return merged.slice(0, MAX_OCR_REGIONS);
 }
 
+function formatAssTime(sec) {
+  const s = Math.max(0, Number(sec) || 0);
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const rem = s % 60;
+  const whole = Math.floor(rem);
+  const cs = Math.floor((rem - whole) * 100);
+  return `${h}:${String(m).padStart(2, "0")}:${String(whole).padStart(2, "0")}.${String(cs).padStart(2, "0")}`;
+}
+
+function escapeAssText(text) {
+  return String(text || "")
+    .replace(/\r?\n/g, "\\N")
+    .replace(/[{}]/g, "");
+}
+
+async function createKhmerAssSubtitles(jobId, speakerSegments, playResX = 1080, playResY = 1920) {
+  const assPath = path.join(OUTPUT_DIR, `${jobId}-khmer.ass`);
+  const fontSize = Math.max(34, Math.round(playResY * 0.04));
+  const marginV = Math.max(70, Math.round(playResY * 0.11));
+
+  const header = [
+    "[Script Info]",
+    "ScriptType: v4.00+",
+    `PlayResX: ${playResX}`,
+    `PlayResY: ${playResY}`,
+    "WrapStyle: 2",
+    "ScaledBorderAndShadow: yes",
+    "",
+    "[V4+ Styles]",
+    "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
+    `Style: KhmerSub,${KHMER_FONT_NAME},${fontSize},&H00FFFFFF,&H0000FFFF,&H00000000,&HB0000000,-1,0,0,0,100,100,0,0,3,2,0,2,40,40,${marginV},1`,
+    "",
+    "[Events]",
+    "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
+  ];
+
+  const events = speakerSegments
+    .filter((seg) => seg && seg.text && seg.end > seg.start)
+    .map((seg) => {
+      const start = formatAssTime(seg.start);
+      const end = formatAssTime(seg.end);
+      const line = escapeAssText(seg.text);
+      return `Dialogue: 0,${start},${end},KhmerSub,,0,0,0,,${line}`;
+    });
+
+  await fs.promises.writeFile(assPath, [...header, ...events].join("\n"), "utf8");
+  return assPath;
+}
+
 async function createOcrOverlay(videoPath, duration, width, height, job) {
   if (!duration || duration <= 0) return null;
   const frameDir = path.join(OUTPUT_DIR, crypto.randomUUID() + "-ocr-frames");
@@ -637,6 +703,7 @@ async function processVideoJob(jobId, inputVideoPath) {
 
   let segmentAudioPaths = [];
   let ocrOverlay = null;
+  let assPath = null;
   try {
     job.status = "extracting_audio";
     job.progress = 15;
@@ -659,14 +726,21 @@ async function processVideoJob(jobId, inputVideoPath) {
     job.speakerCount = new Set(speakerSegments.map((s) => s.speaker)).size;
     job.segmentCount = speakerSegments.length;
 
+    const videoProbe = await runFfmpeg(["-hide_banner", "-i", inputVideoPath, "-map", "0:v:0", "-frames:v", "1", "-f", "null", "-"], 60000);
+    const videoSize = videoProbe.match(/Video:.*?(\d{2,5})x(\d{2,5})/s);
+    if (!videoSize) throw new Error("មិនអាចអានទំហំរូបភាពវីដេអូបានទេ។");
+    const videoWidth = Number(videoSize[1]);
+    const videoHeight = Number(videoSize[2]);
+
     if (job.translateOnScreenText) {
-      const videoProbe = await runFfmpeg(["-hide_banner", "-i", inputVideoPath, "-map", "0:v:0", "-frames:v", "1", "-f", "null", "-"], 60000);
-      const videoSize = videoProbe.match(/Video:.*?(\d{2,5})x(\d{2,5})/s);
-      if (!videoSize) throw new Error("មិនអាចអានទំហំរូបភាពវីដេអូសម្រាប់ OCR បានទេ។");
       job.status = "ocr_translating";
       job.progress = 40;
       job.message = "កំពុងស្គាល់អក្សរលើវីដេអូ និងរៀបចំបិទអក្សរដើម...";
-      ocrOverlay = await createOcrOverlay(inputVideoPath, Number(sourceDuration) || 0, Number(videoSize[1]), Number(videoSize[2]), job);
+      ocrOverlay = await createOcrOverlay(inputVideoPath, Number(sourceDuration) || 0, videoWidth, videoHeight, job);
+    }
+
+    if (job.burnKhmerSubtitles !== false) {
+      assPath = await createKhmerAssSubtitles(jobId, speakerSegments, videoWidth, videoHeight);
     }
 
     job.status = "generating_speech";
@@ -732,16 +806,28 @@ async function processVideoJob(jobId, inputVideoPath) {
     if (!job.replaceOriginalAudio && sourceHasAudio) {
       combinedFilters.push("[0:a]volume=0.25[a0];[1:a]apad,volume=1.0[a1];[a0][a1]amix=inputs=2:duration=first:dropout_transition=2[aout]");
     }
-    if (ocrOverlay) combinedFilters.push(ocrOverlay.filter);
 
+    let videoOutputLabel = null;
+    if (ocrOverlay) {
+      combinedFilters.push(ocrOverlay.filter);
+      videoOutputLabel = "[vout]";
+    }
+    if (assPath) {
+      const escapedAss = assPath.replace(/\\/g, "/").replace(/:/g, "\\:").replace(/'/g, "\\'");
+      const inputLabel = videoOutputLabel || "[0:v:0]";
+      combinedFilters.push(`${inputLabel}ass='${escapedAss}':fontsdir=${KHMER_FONTS_DIR}[vsub]`);
+      videoOutputLabel = "[vsub]";
+    }
+
+    const needsVideoReencode = Boolean(videoOutputLabel);
     const renderArgs = [
       "-y", "-hide_banner",
       "-i", inputVideoPath,
       "-i", dubbedAudioPath,
       ...(combinedFilters.length ? ["-filter_complex", combinedFilters.join(";")] : []),
-      ...(ocrOverlay ? ["-map", "[vout]"] : ["-map", "0:v:0"]),
+      ...(videoOutputLabel ? ["-map", videoOutputLabel] : ["-map", "0:v:0"]),
       ...(!job.replaceOriginalAudio && sourceHasAudio ? ["-map", "[aout]"] : ["-map", "1:a:0"]),
-      ...(ocrOverlay
+      ...(needsVideoReencode
         ? ["-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-pix_fmt", "yuv420p"]
         : ["-c:v", "copy"]),
       "-c:a", "aac",
@@ -780,6 +866,7 @@ async function processVideoJob(jobId, inputVideoPath) {
     safeUnlink(dubbedAudioPath);
     for (const segmentPath of segmentAudioPaths) safeUnlink(segmentPath);
     if (ocrOverlay?.assPath) safeUnlink(ocrOverlay.assPath);
+    if (assPath) safeUnlink(assPath);
   }
 }
 app.get("/", (_req, res) =>
@@ -804,6 +891,7 @@ app.get("/health", (_req, res) => {
     ttsProvider: "Microsoft Edge Khmer Neural TTS",
     ttsConfigured: true,
     ffmpegConfigured: ffmpegAvailable,
+    ffmpegBinary: ffmpegPath || null,
     processingReady: ffmpegAvailable && geminiConfigured,
   });
 });
@@ -1045,6 +1133,7 @@ app.post("/api/jobs", (req, res) => {
       voiceType: req.body.voiceType === "male" ? "male" : "female",
       voiceConsent: req.body.voiceConsent === "true",
       translateOnScreenText: req.body.translateOnScreenText === "true",
+      burnKhmerSubtitles: req.body.burnKhmerSubtitles !== "false",
       replaceOriginalAudio: req.body.replaceOriginalAudio !== "false",
       translatedText: null,
       downloadUrl: null,
