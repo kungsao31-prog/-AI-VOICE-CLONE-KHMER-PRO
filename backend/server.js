@@ -99,27 +99,44 @@ function safeUnlink(filePath) {
   fs.unlink(filePath, () => {});
 }
 
-function runFfmpeg(args, timeoutMs = 120000) {
+function runFfmpeg(args, timeoutMs = 120000, onProgress = null) {
   return new Promise((resolve, reject) => {
     if (!ffmpegAvailable) {
       return reject(new Error("FFmpeg មិនទាន់អាចប្រើបាននៅលើ Server នេះទេ។"));
     }
-    const child = spawn(ffmpegPath, args, { stdio: ["ignore", "ignore", "pipe"] });
+    const child = spawn(ffmpegPath, args, { stdio: ["ignore", "pipe", "pipe"] });
     let stderr = "";
+    let stdoutBuffer = "";
+    let settled = false;
     const timer = setTimeout(() => {
       child.kill("SIGKILL");
-      reject(new Error("FFmpeg ដំណើរការលើសពេលកំណត់ (Timeout)។"));
+      if (!settled) {
+        settled = true;
+        reject(new Error("FFmpeg ដំណើរការលើសពេលកំណត់ (Timeout)។"));
+      }
     }, timeoutMs);
 
+    child.stdout.on("data", (chunk) => {
+      if (!onProgress) return;
+      stdoutBuffer = (stdoutBuffer + chunk.toString()).slice(-4000);
+      const lines = stdoutBuffer.split(/\\r?\\n/);
+      stdoutBuffer = lines.pop() || "";
+      for (const line of lines) {
+        const match = line.match(/^out_time_ms=(\\d+)/);
+        if (match) onProgress(Number(match[1]));
+      }
+    });
     child.stderr.on("data", (chunk) => {
       stderr = (stderr + chunk.toString()).slice(-20000);
     });
     child.on("error", (err) => {
       clearTimeout(timer);
-      reject(err);
+      if (!settled) { settled = true; reject(err); }
     });
     child.on("close", (code) => {
       clearTimeout(timer);
+      if (settled) return;
+      settled = true;
       if (code === 0) return resolve(stderr);
       reject(new Error(`FFmpeg error (code ${code}): ${stderr.slice(-1000)}`));
     });
@@ -562,8 +579,12 @@ async function processVideoJob(jobId, inputVideoPath) {
         "-movflags", "+faststart",
       ];
       if (sourceDuration) renderArgs.push("-t", sourceDuration);
-      renderArgs.push(outputVideoPath);
-      await runFfmpeg(renderArgs, 10 * 60 * 1000);
+      renderArgs.push("-progress", "pipe:1", "-nostats", outputVideoPath);
+      await runFfmpeg(renderArgs, 10 * 60 * 1000, (outTimeUs) => {
+        const durationUs = Math.max(1, (Number(sourceDuration) || 1) * 1000000);
+        job.progress = Math.min(99, 85 + Math.floor((outTimeUs / durationUs) * 14));
+        job.message = "កំពុងផលិត MP4... " + job.progress + "%";
+      });
     } else {
       const renderArgs = [
         "-y", "-hide_banner",
@@ -585,8 +606,12 @@ async function processVideoJob(jobId, inputVideoPath) {
         "-movflags", "+faststart",
       ];
       if (sourceDuration) renderArgs.push("-t", sourceDuration);
-      renderArgs.push(outputVideoPath);
-      await runFfmpeg(renderArgs, 10 * 60 * 1000);
+      renderArgs.push("-progress", "pipe:1", "-nostats", outputVideoPath);
+      await runFfmpeg(renderArgs, 10 * 60 * 1000, (outTimeUs) => {
+        const durationUs = Math.max(1, (Number(sourceDuration) || 1) * 1000000);
+        job.progress = Math.min(99, 85 + Math.floor((outTimeUs / durationUs) * 14));
+        job.message = "កំពុងផលិត MP4... " + job.progress + "%";
+      });
     }
 
     const renderedFile = await fs.promises.stat(outputVideoPath).catch(() => null);
