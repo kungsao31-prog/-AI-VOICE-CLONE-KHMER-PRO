@@ -1,12 +1,10 @@
 services:
   - type: web
     name: ai-voice-clone-khmer-pro-api
-    runtime: node
-    plan: free
+    runtime: docker
+    plan: starter
     region: singapore
     rootDir: backend
-    buildCommand: npm install
-    startCommand: npm start
     healthCheckPath: /health
     envVars:
       - key: NODE_ENV
