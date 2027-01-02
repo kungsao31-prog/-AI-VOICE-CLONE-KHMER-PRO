@@ -678,7 +678,7 @@ async function processVideoJob(jobId, inputVideoPath) {
       // Speed up longer Khmer lines to fit their original speech window as closely as possible.
       const scheduledStart = Math.max(0, Number(segment.start) || 0);
       const targetDuration = Math.max(0.35, (Number(segment.end) || scheduledStart + item.actualDuration) - scheduledStart);
-      const tempoRatio = Math.max(1, item.actualDuration / targetDuration);
+      const tempoRatio = Math.min(1.6, Math.max(1, item.actualDuration / targetDuration));
       let remainingTempo = tempoRatio;
       const tempoParts = [];
       while (remainingTempo > 2.0) {
@@ -733,20 +733,20 @@ async function processVideoJob(jobId, inputVideoPath) {
         if (job.progress % 2 === 1) console.log("MP4 render progress " + job.progress + "% for job " + jobId);
       });
     } else {
+      const combinedFilters = [];
+      if (sourceHasAudio) {
+        combinedFilters.push("[0:a]volume=0.25[a0];[1:a]apad,volume=1.0[a1];[a0][a1]amix=inputs=2:duration=first:dropout_transition=2[aout]");
+      }
+      if (ocrOverlay) combinedFilters.push(ocrOverlay.filter);
       const renderArgs = [
         "-y", "-hide_banner",
         "-i", inputVideoPath,
         "-i", dubbedAudioPath,
-        ...(sourceHasAudio
-          ? [
-              "-filter_complex",
-              "[0:a]volume=0.25[a0];[1:a]apad,volume=1.0[a1];[a0][a1]amix=inputs=2:duration=first:dropout_transition=2[aout]",
-              "-map", "0:v:0",
-              "-map", "[aout]",
-            ]
-          : ["-map", "0:v:0", "-map", "1:a:0"]),
+        ...(combinedFilters.length ? ["-filter_complex", combinedFilters.join(";")] : []),
+        ...(ocrOverlay ? ["-map", "[vout]"] : ["-map", "0:v:0"]),
+        ...(sourceHasAudio ? ["-map", "[aout]"] : ["-map", "1:a:0"]),
         ...(ocrOverlay
-          ? ["-filter_complex", ocrOverlay.filter, "-map", "[vout]", "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-pix_fmt", "yuv420p"]
+          ? ["-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-pix_fmt", "yuv420p"]
           : ["-c:v", "copy"]),
         "-c:a", "aac",
         "-b:a", "128k",
