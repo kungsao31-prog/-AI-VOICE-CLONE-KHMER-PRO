@@ -144,10 +144,28 @@ function runFfmpeg(args, timeoutMs = 120000, onProgress = null) {
   });
 }
 
+function recoverOcrJson(raw) {
+  const frames = [];
+  const framePattern = /"time"\\s*:\\s*([0-9]+(?:\\.[0-9]+)?)[\\s\\S]*?"boxes"\\s*:\\s*\\[([\\s\\S]*?)\\]/g;
+  for (const frameMatch of raw.matchAll(framePattern)) {
+    const boxes = [];
+    for (const objectMatch of frameMatch[2].matchAll(/\\{([^{}]*)\\}/g)) {
+      const values = [...objectMatch[1].matchAll(/-?\\d+(?:\\.\\d+)?/g)].map(v => Number(v[0]));
+      if (values.length < 4 || values.slice(0, 4).some(v => !Number.isFinite(v))) continue;
+      const [x, y, width, height] = values;
+      if (x < 0 || x > 1 || y < 0 || y > 1 || width <= 0 || width > 1 || height <= 0 || height > 1) continue;
+      boxes.push({ x, y, width, height });
+    }
+    frames.push({ time: Number(frameMatch[1]), boxes });
+  }
+  return frames.length ? { frames } : null;
+}
+
 async function callGeminiJson(contents, label) {
   let data = {};
   let response = null;
-  const maxAttempts = 6;
+  const isOcr = label.startsWith("OCR source text cover");
+  const maxAttempts = isOcr ? 3 : 6;
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
     try {
       response = await fetch(
@@ -165,7 +183,7 @@ async function callGeminiJson(contents, label) {
       if (!retryable || attempt === maxAttempts - 1) {
         throw new Error(data.error?.message || `Gemini ${label} failed (HTTP ${response.status}).`);
       }
-      const delay = [5000, 10000, 20000, 35000, 50000][attempt];
+      const delay = isOcr ? [2500, 5000][attempt] : [5000, 10000, 20000, 35000, 50000][attempt];
       console.warn(`Gemini ${label} unavailable (${response.status}); retry ${attempt + 1}/${maxAttempts - 1} after ${delay}ms`);
       await wait(delay);
     } catch (error) {
@@ -190,6 +208,13 @@ async function callGeminiJson(contents, label) {
     const first = cleaned.indexOf("{");
     const last = cleaned.lastIndexOf("}");
     if (first >= 0 && last > first) { try { return JSON.parse(cleaned.slice(first, last + 1)); } catch {} }
+    if (isOcr) {
+      const recovered = recoverOcrJson(cleaned);
+      if (recovered) {
+        console.warn("Recovered malformed Gemini OCR JSON into " + recovered.frames.reduce((n, frame) => n + frame.boxes.length, 0) + " cover boxes.");
+        return recovered;
+      }
+    }
     const reason = candidate?.finishReason || "unknown";
     console.error(`Gemini invalid JSON (${label}); finishReason=${reason}; response=${raw.slice(0, 1200)}`);
     if (reason === "MAX_TOKENS") throw new Error(`Gemini បានកាត់លទ្ធផល ${label} ព្រោះលើសចំនួន Token។ សូមប្រើវីដេអូខ្លីជាងនេះ។`);
@@ -491,7 +516,14 @@ Include a frame row for each supplied timestamp.`;
         parts.push({ text: "FRAME_TIME_SECONDS=" + frame.time });
         parts.push({ inlineData: { mimeType: "image/jpeg", data: frame.data } });
       }
-      const result = await callGeminiJson([{ parts }], "OCR source text cover " + (Math.floor(offset / 6) + 1));
+      let result;
+      try {
+        result = await callGeminiJson([{ parts }], "OCR source text cover " + (Math.floor(offset / 6) + 1));
+      } catch (error) {
+        // OCR is a visual enhancement: a temporary Gemini outage must not cancel Khmer dubbing.
+        console.warn("OCR batch skipped after Gemini failure; continuing MP4 render:", error.message);
+        continue;
+      }
       for (const row of (Array.isArray(result.frames) ? result.frames : [])) {
         const time = Number(row.time);
         if (!Number.isFinite(time)) continue;
