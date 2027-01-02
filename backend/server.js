@@ -146,11 +146,11 @@ function runFfmpeg(args, timeoutMs = 120000, onProgress = null) {
 
 function recoverOcrJson(raw) {
   const frames = [];
-  const framePattern = /"time"\\s*:\\s*([0-9]+(?:\\.[0-9]+)?)[\\s\\S]*?"boxes"\\s*:\\s*\\[([\\s\\S]*?)\\]/g;
+  const framePattern = /"time"\s*:\s*([0-9]+(?:\.[0-9]+)?)[\s\S]*?"boxes"\s*:\s*\[([\s\S]*?)\]/g;
   for (const frameMatch of raw.matchAll(framePattern)) {
     const boxes = [];
-    for (const objectMatch of frameMatch[2].matchAll(/\\{([^{}]*)\\}/g)) {
-      const values = [...objectMatch[1].matchAll(/-?\\d+(?:\\.\\d+)?/g)].map(v => Number(v[0]));
+    for (const objectMatch of frameMatch[2].matchAll(/\{([^{}]*)\}/g)) {
+      const values = [...objectMatch[1].matchAll(/-?\d+(?:\.\d+)?/g)].map(v => Number(v[0]));
       if (values.length < 4 || values.slice(0, 4).some(v => !Number.isFinite(v))) continue;
       const [x, y, width, height] = values;
       if (x < 0 || x > 1 || y < 0 || y > 1 || width <= 0 || width > 1 || height <= 0 || height > 1) continue;
