@@ -146,37 +146,54 @@ function runFfmpeg(args, timeoutMs = 120000, onProgress = null) {
 
 async function callGeminiJson(contents, label) {
   let data = {};
-  let response;
-  for (let attempt = 0; attempt < 4; attempt++) {
-    response = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(GEMINI_MODEL)}:generateContent`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "x-goog-api-key": process.env.GEMINI_API_KEY },
-        body: JSON.stringify({ contents, generationConfig: { temperature: 0.1, responseMimeType: "application/json", maxOutputTokens: 8192 } }),
-        signal: AbortSignal.timeout(180000)
+  let response = null;
+  const maxAttempts = 6;
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    try {
+      response = await fetch(
+        \`https://generativelanguage.googleapis.com/v1beta/models/\${encodeURIComponent(GEMINI_MODEL)}:generateContent\`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "x-goog-api-key": process.env.GEMINI_API_KEY },
+          body: JSON.stringify({ contents, generationConfig: { temperature: 0.1, responseMimeType: "application/json", maxOutputTokens: 8192 } }),
+          signal: AbortSignal.timeout(180000)
+        }
+      );
+      data = await response.json().catch(() => ({}));
+      if (response.ok) break;
+      const retryable = [408, 429, 500, 502, 503, 504].includes(response.status);
+      if (!retryable || attempt === maxAttempts - 1) {
+        throw new Error(data.error?.message || \`Gemini \${label} failed (HTTP \${response.status}).\`);
       }
-    );
-    data = await response.json().catch(() => ({}));
-    if (response.ok) break;
-    const retryable = [429, 500, 502, 503, 504].includes(response.status);
-    if (!retryable || attempt === 3) throw new Error(data.error?.message || `Gemini ${label} failed (HTTP ${response.status}).`);
-    const delay = [3000, 8000, 16000][attempt];
-    console.warn(`Gemini ${label} unavailable (${response.status}); retry ${attempt + 1}/3 after ${delay}ms`);
-    await wait(delay);
+      const delay = [5000, 10000, 20000, 35000, 50000][attempt];
+      console.warn(\`Gemini \${label} unavailable (\${response.status}); retry \${attempt + 1}/\${maxAttempts - 1} after \${delay}ms\`);
+      await wait(delay);
+    } catch (error) {
+      // HTTP errors already handled above should not be retried unless explicitly transient.
+      if (response && !response.ok && ![408, 429, 500, 502, 503, 504].includes(response.status)) throw error;
+      if (response && !response.ok && attempt === maxAttempts - 1) throw error;
+      response = null;
+      if (attempt === maxAttempts - 1) {
+        throw new Error(\`មិនអាចភ្ជាប់ Gemini សម្រាប់ \${label} បានទេ បន្ទាប់ពីសាកល្បង \${maxAttempts} ដង។ \${error.message || ""}\`);
+      }
+      const delay = [5000, 10000, 20000, 35000, 50000][attempt];
+      console.warn(\`Gemini network error (\${label}); retry \${attempt + 1}/\${maxAttempts - 1} after \${delay}ms: \${error.message}\`);
+      await wait(delay);
+    }
   }
+  if (!response?.ok) throw new Error(\`Gemini \${label} មិនបានឆ្លើយតបត្រឹមត្រូវទេ។\`);
   const candidate = data.candidates?.[0];
   const raw = candidate?.content?.parts?.map(p => p.text || "").join("").trim() || "";
-  const cleaned = raw.replace(/^\s*```(?:json)?\s*/i, "").replace(/\s*```\s*$/, "").trim();
+  const cleaned = raw.replace(/^\s*\`\`\`(?:json)?\s*/i, "").replace(/\s*\`\`\`\s*$/, "").trim();
   try { return JSON.parse(cleaned); }
   catch {
     const first = cleaned.indexOf("{");
     const last = cleaned.lastIndexOf("}");
     if (first >= 0 && last > first) { try { return JSON.parse(cleaned.slice(first, last + 1)); } catch {} }
     const reason = candidate?.finishReason || "unknown";
-    console.error(`Gemini invalid JSON (${label}); finishReason=${reason}; response=${raw.slice(0, 1200)}`);
-    if (reason === "MAX_TOKENS") throw new Error(`Gemini បានកាត់លទ្ធផល ${label} ព្រោះលើសចំនួន Token។ សូមប្រើវីដេអូខ្លីជាងនេះ។`);
-    throw new Error(`Gemini មិនបានផ្ញើ JSON ពេញលេញសម្រាប់ ${label} ទេ។ សូមសាកល្បងម្ដងទៀត។`);
+    console.error(\`Gemini invalid JSON (\${label}); finishReason=\${reason}; response=\${raw.slice(0, 1200)}\`);
+    if (reason === "MAX_TOKENS") throw new Error(\`Gemini បានកាត់លទ្ធផល \${label} ព្រោះលើសចំនួន Token។ សូមប្រើវីដេអូខ្លីជាងនេះ។\`);
+    throw new Error(\`Gemini មិនបានផ្ញើ JSON ពេញលេញសម្រាប់ \${label} ទេ។ សូមសាកល្បងម្ដងទៀត។\`);
   }
 }
 function isValidKhmerText(value) {
@@ -292,32 +309,67 @@ If there is no intelligible speech, return exactly {"segments":[]}. Never omit t
       }).filter(Boolean);
       if (!sourceSegments.length) continue;
 
-      const translated = await callGeminiJson([{
-        parts: [{ text: `Translate each sourceText value into natural, faithful spoken Khmer.
-Return only JSON with the same number of segments and preserve start, end, speaker and gender exactly:
-{"segments":[{"start":0.0,"end":2.5,"speaker":"speaker_1","gender":"female","text":"អត្ថបទខ្មែរ"}]}
-Do not transliterate the source language. Do not output explanations or summaries. Every text value must be written in Khmer script. Preserve names and meaning.
+      let translated = null;
+      let translationError = null;
+      for (let translationAttempt = 0; translationAttempt < 3; translationAttempt++) {
+        try {
+          translated = await callGeminiJson([{
+            parts: [{ text: \`Translate every sourceText into natural, faithful, conversational Khmer.
+Return valid JSON only. Keep exactly one output item for every input item, in the SAME ORDER. Preserve each item's start, end, speaker and gender exactly.
+Required format: {"segments":[{"start":0.0,"end":2.5,"speaker":"speaker_1","gender":"female","text":"អត្ថបទខ្មែរ"}]}
+Every text field MUST contain Khmer script. Never return source-language text, empty text, explanations, summaries, or markdown. Keep names and numbers accurate. Do not merge or omit any segment.
 Input:
-${JSON.stringify({ segments: sourceSegments })}` }]
-      }], "Khmer text translation chunk " + (chunkIndex + 1));
+\${JSON.stringify({ segments: sourceSegments })}\` }]
+          }], "Khmer text translation chunk " + (chunkIndex + 1));
+          if (!Array.isArray(translated?.segments) || translated.segments.length !== sourceSegments.length) {
+            throw new Error("Gemini returned a missing or incomplete segments array.");
+          }
+          break;
+        } catch (error) {
+          translationError = error;
+          translated = null;
+          console.warn("Gemini translation chunk " + (chunkIndex + 1) + " retry " + (translationAttempt + 1) + "/3: " + error.message);
+          if (translationAttempt < 2) await wait([4000, 10000][translationAttempt]);
+        }
+      }
+      if (!translated || !Array.isArray(translated.segments) || translated.segments.length !== sourceSegments.length) {
+        throw new Error("Gemini មិនអាចបកប្រែអត្ថបទនៅផ្នែកទី " + (chunkIndex + 1) + " បានទេ។ " + (translationError?.message || ""));
+      }
 
-      const rows = Array.isArray(translated.segments) ? translated.segments : [];
       const segments = sourceSegments.map((source, i) => ({
         start: source.start,
         end: source.end,
         speaker: source.speaker,
         gender: source.gender,
-        text: String(rows[i]?.text || "").trim()
+        text: String(translated.segments[i]?.text || "").trim()
       }));
       for (let i = 0; i < segments.length; i++) {
         if (isValidKhmerText(segments[i].text)) continue;
-        const repaired = await callGeminiJson([{
-          parts: [{ text: `Translate this dialogue into natural spoken Khmer. Return JSON only: {"text":"Khmer translation"}. Keep personal names naturally; do not output explanations.
-Source dialogue: ${sourceSegments[i].sourceText}` }]
-        }], "single-segment Khmer repair");
-        const candidateText = String(repaired.text || "").trim();
-        if (isValidKhmerText(candidateText)) segments[i].text = candidateText;
-        else throw new Error("Gemini មិនអាចបកប្រែឃ្លាមួយនៅផ្នែកទី " + (chunkIndex + 1) + " ជាភាសាខ្មែរបានទេ។");
+        let repairedText = "";
+        let repairError = null;
+        for (let repairAttempt = 0; repairAttempt < 3; repairAttempt++) {
+          try {
+            const repaired = await callGeminiJson([{
+              parts: [{ text: \`Translate this spoken dialogue into natural Khmer. The output MUST contain Khmer letters. Return JSON only in this exact format: {"text":"ឃ្លាខ្មែរ"}.
+Do not repeat the original language. Do not explain. Preserve the meaning and names.
+Dialogue: \${sourceSegments[i].sourceText}\` }]
+            }], "single-segment Khmer repair");
+            const candidateText = String(repaired?.text || "").trim();
+            if (isValidKhmerText(candidateText)) {
+              repairedText = candidateText;
+              break;
+            }
+            repairError = new Error("Gemini returned text without Khmer script.");
+          } catch (error) {
+            repairError = error;
+            console.warn("Khmer repair retry " + (repairAttempt + 1) + "/3: " + error.message);
+          }
+          if (repairAttempt < 2) await wait([3000, 8000][repairAttempt]);
+        }
+        if (!repairedText) {
+          throw new Error("Gemini មិនអាចបកប្រែឃ្លាមួយនៅផ្នែកទី " + (chunkIndex + 1) + " ជាភាសាខ្មែរបានទេ។ " + (repairError?.message || ""));
+        }
+        segments[i].text = repairedText;
       }
       allSegments.push(...segments);
     } finally {
