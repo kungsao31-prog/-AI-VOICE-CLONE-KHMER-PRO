@@ -164,5 +164,11 @@ footer{padding:22px 0 30px;color:#89a6bf}
 .batch-summary{margin:10px 0 0}
 
 
-/* Keep the batch results list as the single translated-output panel. */
-#output-wrap{display:none!important}
+/* Compact translated results: one shared 9:16 preview, compact download rows. */
+#output-wrap{display:block;margin-top:12px;padding:10px}
+#output-wrap.hidden{display:none!important}
+#output-preview{display:block;width:100%;max-width:260px;max-height:300px;aspect-ratio:9/16;object-fit:contain;margin:0 auto;background:#02070d;border-radius:10px}
+.batch-results-wrap{max-height:260px;overflow:auto}
+.batch-result-row{min-width:0;align-items:center;flex-wrap:wrap;padding:9px 2px}
+.batch-result-row span{min-width:0;flex:1 1 150px;overflow-wrap:anywhere;font-size:11px}
+.batch-result-row a{flex:0 0 auto;padding:8px 10px;border:1px solid #347b79;border-radius:9px;background:#0c2b35;font-size:11px}
