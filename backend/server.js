@@ -494,7 +494,12 @@ async function processVideoJob(jobId, inputVideoPath) {
 
     // 2b. Detect visible writing in sampled frames, translate it, and prepare timed cover/text overlays.
     if (job.translateOnScreenText) {
-      const videoSize = sourceProbe.match(/Video:.*?(\d{2,5})x(\d{2,5})/s);
+      // The audio extraction command uses -vn, so probe the original video stream separately.
+      const videoProbe = await runFfmpeg([
+        "-hide_banner", "-i", inputVideoPath, "-map", "0:v:0",
+        "-frames:v", "1", "-f", "null", "-"
+      ], 60000);
+      const videoSize = videoProbe.match(/Video:.*?(\d{2,5})x(\d{2,5})/s);
       if (!videoSize) throw new Error("មិនអាចអានទំហំរូបភាពវីដេអូសម្រាប់ OCR បានទេ។");
       job.status = "ocr_translating";
       job.progress = 40;
