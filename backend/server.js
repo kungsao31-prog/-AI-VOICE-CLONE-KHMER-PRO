@@ -201,14 +201,36 @@ async function transcribeAndDiarizeAudioToKhmer(audioPath, sourceLanguage = "aut
     : "Detect the spoken language automatically.";
 
   for (let offset = 0, chunkIndex = 0; offset < duration; offset += CHUNK_SECONDS, chunkIndex++) {
-    const chunkPath = path.join(OUTPUT_DIR, crypto.randomUUID() + "-transcribe-chunk.mp3");
+    const chunkPath = path.join(OUTPUT_DIR, crypto.randomUUID() + "-transcribe-chunk.wav");
     try {
-      await runFfmpeg([
-        "-y", "-hide_banner", "-ss", String(offset), "-t", String(CHUNK_SECONDS),
-        "-i", audioPath, "-vn", "-ac", "1", "-ar", "16000", "-b:a", "64k", chunkPath
-      ], 60000);
-      const audioBuffer = await fs.promises.readFile(chunkPath);
-      if (!audioBuffer.length) continue;
+      // Use uncompressed PCM WAV for Gemini; MP3 segments can occasionally be rejected as malformed.
+      let audioBuffer = null;
+      let extractionError = null;
+      for (let extractAttempt = 0; extractAttempt < 2; extractAttempt++) {
+        try {
+          safeUnlink(chunkPath);
+          await runFfmpeg([
+            "-y", "-hide_banner", "-i", audioPath, "-ss", String(offset),
+            "-t", String(Math.min(CHUNK_SECONDS, duration - offset)),
+            "-map", "0:a:0", "-vn", "-ac", "1", "-ar", "16000",
+            "-c:a", "pcm_s16le", "-f", "wav", chunkPath
+          ], 90000);
+          const candidateAudio = await fs.promises.readFile(chunkPath);
+          if (candidateAudio.length < 2048 || candidateAudio.toString("ascii", 0, 4) !== "RIFF" ||
+              candidateAudio.toString("ascii", 8, 12) !== "WAVE") {
+            throw new Error("WAV audio chunk is empty or has an invalid RIFF/WAVE header (bytes=" + candidateAudio.length + ").");
+          }
+          audioBuffer = candidateAudio;
+          break;
+        } catch (error) {
+          extractionError = error;
+          console.warn("Audio chunk " + (chunkIndex + 1) + " extraction retry " + (extractAttempt + 1) + "/2: " + error.message);
+          if (extractAttempt === 0) await wait(1000);
+        }
+      }
+      if (!audioBuffer) {
+        throw new Error("មិនអាចបង្កើតឯកសារសំឡេង WAV ត្រឹមត្រូវនៅផ្នែកទី " + (chunkIndex + 1) + " បានទេ។ " + (extractionError?.message || ""));
+      }
 
       let transcript = null;
       let transcriptError = null;
@@ -222,7 +244,7 @@ Return one valid JSON object, with no markdown or extra text, using exactly this
 {"segments":[{"start":0.0,"end":2.5,"speaker":"speaker_1","gender":"female","sourceText":"exact spoken words"}]}
 Every segment MUST have numeric start and end, a string speaker, gender male/female/unknown, and non-empty sourceText.
 If there is no intelligible speech, return exactly {"segments":[]}. Never omit the segments array. Never invent dialogue. Split at speaker changes and sentence boundaries; exclude music and sound effects.` },
-              { inlineData: { mimeType: "audio/mp3", data: audioBuffer.toString("base64") } }
+              { inlineData: { mimeType: "audio/wav", data: audioBuffer.toString("base64") } }
             ]
           }], "audio transcription chunk " + (chunkIndex + 1));
           if (!Array.isArray(transcript?.segments)) {
