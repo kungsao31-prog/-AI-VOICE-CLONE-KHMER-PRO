@@ -212,7 +212,7 @@ async function transcribeAndDiarizeAudioToKhmer(audioPath, sourceLanguage = "aut
     : 0;
   if (!duration) throw new Error("មិនអាចអានរយៈពេលសំឡេងដើមបានទេ។");
   // Short chunks keep Gemini's structured response below its output-token limit.
-  const CHUNK_SECONDS = 12;
+  const CHUNK_SECONDS = 18;
   const allSegments = [];
   // The user does not need to know or select the source language.
   // Always identify the spoken language from the audio itself.
@@ -387,7 +387,7 @@ Dialogue: ${sourceSegments[i].sourceText}`;
 }
 
 let lastEdgeTtsRequestAt = 0;
-const EDGE_TTS_MIN_INTERVAL_MS = 2200;
+const EDGE_TTS_MIN_INTERVAL_MS = 1000;
 const wait = (ms) => new Promise(resolve => setTimeout(resolve, ms));
 
 async function synthesizeKhmerSpeech(text, voiceId, voiceType = "female") {
@@ -599,21 +599,32 @@ async function processVideoJob(jobId, inputVideoPath) {
     const mixInputs = [];
     const scheduledStarts = [];
     let previousSpeechEnd = 0;
+    // Generate two Khmer Neural TTS segments at a time to reduce total waiting time.
+    const generated = new Array(speakerSegments.length);
+    let nextTtsIndex = 0;
+    async function ttsWorker() {
+      while (true) {
+        const i = nextTtsIndex++;
+        if (i >= speakerSegments.length) return;
+        const segment = speakerSegments[i];
+        const gender = segment.gender === "unknown" ? (job.voiceType === "male" ? "male" : "female") : segment.gender;
+        const audioBuffer = await synthesizeKhmerSpeech(segment.text, job.useHumanVoice ? job.voiceId : null, gender);
+        const segmentPath = path.join(OUTPUT_DIR, jobId + "-segment-" + i + ".mp3");
+        await fs.promises.writeFile(segmentPath, audioBuffer);
+        const actualDuration = await getAudioDurationSeconds(segmentPath);
+        generated[i] = { segmentPath, actualDuration, gender };
+        job.progress = Math.min(78, 42 + Math.round((generated.filter(Boolean).length / speakerSegments.length) * 34));
+        job.message = "កំពុងបង្កើតសំឡេងខ្មែរ " + generated.filter(Boolean).length + "/" + speakerSegments.length + " · ដំណើរការពីរផ្នែកក្នុងពេលតែមួយ...";
+      }
+    }
+    await Promise.all(Array.from({ length: Math.min(2, speakerSegments.length) }, () => ttsWorker()));
     for (let i = 0; i < speakerSegments.length; i++) {
       const segment = speakerSegments[i];
-      const gender = segment.gender === "unknown" ? (job.voiceType === "male" ? "male" : "female") : segment.gender;
-      // Generate each turn serially and schedule it after the previous TTS finishes.
-      // AI Voice 1/2 must use the real Khmer Neural voices. Only an explicitly consented Human Voice Clone may use an ElevenLabs voice ID.
-      const audioBuffer = await synthesizeKhmerSpeech(segment.text, job.useHumanVoice ? job.voiceId : null, gender);
-      const segmentPath = path.join(OUTPUT_DIR, jobId + "-segment-" + i + ".mp3");
-      await fs.promises.writeFile(segmentPath, audioBuffer);
-      segmentAudioPaths.push(segmentPath);
-      const actualDuration = await getAudioDurationSeconds(segmentPath);
+      const item = generated[i];
+      segmentAudioPaths.push(item.segmentPath);
       const scheduledStart = Math.max(Number(segment.start) || 0, previousSpeechEnd);
       scheduledStarts.push(scheduledStart);
-      previousSpeechEnd = scheduledStart + actualDuration;
-      job.progress = Math.min(78, 42 + Math.round(((i + 1) / speakerSegments.length) * 34));
-      job.message = "កំពុងបង្កើតសំឡេងតួអង្គ " + (i + 1) + "/" + speakerSegments.length + " · " + (gender === "male" ? "ប្រុស" : "ស្រី") + " (មិនឱ្យសំឡេងជាន់គ្នា)...";
+      previousSpeechEnd = scheduledStart + item.actualDuration;
     }
     const audioMixArgs = ["-y", "-hide_banner"];
     for (const segmentPath of segmentAudioPaths) audioMixArgs.push("-i", segmentPath);
