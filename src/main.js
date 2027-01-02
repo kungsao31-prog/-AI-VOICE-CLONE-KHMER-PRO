@@ -296,22 +296,43 @@ videoPreview.addEventListener("error", () => {
 }));
 consentInput.addEventListener("change", updateReady);
 
-// Record a voice sample locally; it is uploaded only when the user starts cloning.
+// Record an authorized voice sample. Android WebView requires RECORD_AUDIO permission.
 recordStartButton.addEventListener("click", async () => {
+  let stream;
   try {
-    if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) {
-      throw new Error("ទូរស័ព្ទ ឬ Browser នេះមិនគាំទ្រការថតសំឡេងទេ។ សូមប្រើការផ្ទុកឯកសារសំឡេងជំនួស។");
+    if (!window.isSecureContext) {
+      throw new Error("ការថតសំឡេងត្រូវការការតភ្ជាប់ HTTPS ឬកម្មវិធី Android ដែលមានសិទ្ធិ Microphone។");
     }
-    const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
-    const mimeType = ["audio/webm;codecs=opus", "audio/webm", "audio/mp4"].find((type) => MediaRecorder.isTypeSupported(type));
+    const getMedia = navigator.mediaDevices?.getUserMedia?.bind(navigator.mediaDevices);
+    if (!getMedia || !window.MediaRecorder) {
+      throw new Error("ឧបករណ៍នេះមិនគាំទ្រការថតសំឡេងក្នុងកម្មវិធីទេ។ សូមធ្វើបច្ចុប្បន្នភាពកម្មវិធី ឬផ្ទុកឯកសារសំឡេងជំនួស។");
+    }
+    recordStatus.textContent = "កំពុងស្នើសុំសិទ្ធិប្រើ Microphone…";
+    stream = await getMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+    const mimeType = ["audio/webm;codecs=opus", "audio/mp4", "audio/webm"].find(type => {
+      try { return MediaRecorder.isTypeSupported(type); } catch { return false; }
+    });
     voiceRecorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
     voiceRecordChunks = [];
-    voiceRecorder.ondataavailable = (event) => {
-      if (event.data?.size) voiceRecordChunks.push(event.data);
+    voiceRecorder.ondataavailable = event => {
+      if (event.data && event.data.size > 0) voiceRecordChunks.push(event.data);
+    };
+    voiceRecorder.onerror = event => {
+      stream?.getTracks().forEach(track => track.stop());
+      recordStartButton.disabled = false;
+      recordStopButton.disabled = true;
+      recordStatus.textContent = "មានបញ្ហាក្នុងការថតសំឡេង។ សូមពិនិត្យសិទ្ធិ Microphone ហើយសាកល្បងម្ដងទៀត។";
+      showError(event.error?.message || "ការថតសំឡេងបានជួបបញ្ហា។");
     };
     voiceRecorder.onstop = () => {
+      stream?.getTracks().forEach(track => track.stop());
+      recordStartButton.disabled = false;
+      recordStopButton.disabled = true;
       recordedVoiceBlob = new Blob(voiceRecordChunks, { type: voiceRecorder.mimeType || "audio/webm" });
-      stream.getTracks().forEach((track) => track.stop());
+      if (!recordedVoiceBlob.size) {
+        recordStatus.textContent = "មិនទទួលបានទិន្នន័យសំឡេងទេ។ សូមថតម្ដងទៀត។";
+        return;
+      }
       if (recordedVoiceUrl) URL.revokeObjectURL(recordedVoiceUrl);
       recordedVoiceUrl = URL.createObjectURL(recordedVoiceBlob);
       recordPreview.src = recordedVoiceUrl;
@@ -326,13 +347,20 @@ recordStartButton.addEventListener("click", async () => {
     recordStopButton.disabled = false;
     recordStatus.textContent = "កំពុងថតសំឡេង… សូមនិយាយឱ្យច្បាស់ និងកុំឱ្យមានសំឡេងរំខាន។";
   } catch (error) {
-    showError(error.message || "មិនអាចចាប់ផ្តើមថតសំឡេងបានទេ។ សូមអនុញ្ញាតឱ្យប្រើ Microphone។");
+    stream?.getTracks().forEach(track => track.stop());
+    recordStartButton.disabled = false;
+    recordStopButton.disabled = true;
+    const message = error.name === "NotAllowedError" || error.name === "PermissionDeniedError"
+      ? "សូមអនុញ្ញាត Microphone ក្នុងការកំណត់កម្មវិធី Android រួចចុចថតម្ដងទៀត។"
+      : error.name === "NotFoundError"
+        ? "រកមិនឃើញ Microphone នៅលើឧបករណ៍នេះទេ។"
+        : (error.message || "មិនអាចចាប់ផ្តើមថតសំឡេងបានទេ។");
+    recordStatus.textContent = message;
+    showError(message);
   }
 });
 recordStopButton.addEventListener("click", () => {
   if (voiceRecorder && voiceRecorder.state !== "inactive") voiceRecorder.stop();
-  recordStartButton.disabled = false;
-  recordStopButton.disabled = true;
 });
 recordClearButton.addEventListener("click", () => {
   recordedVoiceBlob = null;
