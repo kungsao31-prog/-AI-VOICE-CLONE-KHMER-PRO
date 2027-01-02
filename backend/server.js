@@ -672,7 +672,8 @@ async function processVideoJob(jobId, inputVideoPath) {
       const segment = speakerSegments[i];
       const gender = segment.gender === "unknown" ? (job.voiceType === "male" ? "male" : "female") : segment.gender;
       // Generate each turn serially and schedule it after the previous TTS finishes.
-      const audioBuffer = await synthesizeKhmerSpeech(segment.text, job.voiceId || null, gender);
+      // AI Voice 1/2 must use the real Khmer Neural voices. Only an explicitly consented Human Voice Clone may use an ElevenLabs voice ID.
+      const audioBuffer = await synthesizeKhmerSpeech(segment.text, job.useHumanVoice ? job.voiceId : null, gender);
       const segmentPath = path.join(OUTPUT_DIR, jobId + "-segment-" + i + ".mp3");
       await fs.promises.writeFile(segmentPath, audioBuffer);
       segmentAudioPaths.push(segmentPath);
