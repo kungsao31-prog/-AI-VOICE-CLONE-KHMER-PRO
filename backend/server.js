@@ -209,16 +209,28 @@ async function transcribeAndDiarizeAudioToKhmer(audioPath, sourceLanguage = "aut
       for (let extractAttempt = 0; extractAttempt < 2; extractAttempt++) {
         try {
           safeUnlink(chunkPath);
-          await runFfmpeg([
-            "-y", "-hide_banner", "-i", audioPath, "-ss", String(offset),
-            "-t", String(Math.min(CHUNK_SECONDS, duration - offset)),
-            "-map", "0:a:0", "-vn", "-ac", "1", "-ar", "16000",
-            "-c:a", "pcm_s16le", "-f", "wav", chunkPath
+          const chunkDuration = Math.min(CHUNK_SECONDS, duration - offset);
+          if (!Number.isFinite(chunkDuration) || chunkDuration < 0.25) {
+            throw new Error("Audio chunk duration is too short at offset " + offset + "s (duration=" + duration + "s).");
+          }
+          const ffmpegDetails = await runFfmpeg([
+            "-y", "-hide_banner", "-i", audioPath,
+            "-map", "0:a:0", "-vn",
+            "-af", "atrim=start=" + offset + ":duration=" + chunkDuration + ",asetpts=PTS-STARTPTS,aresample=16000",
+            "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", "-f", "wav", chunkPath
           ], 90000);
           const candidateAudio = await fs.promises.readFile(chunkPath);
-          if (candidateAudio.length < 2048 || candidateAudio.toString("ascii", 0, 4) !== "RIFF" ||
-              candidateAudio.toString("ascii", 8, 12) !== "WAVE") {
-            throw new Error("WAV audio chunk is empty or has an invalid RIFF/WAVE header (bytes=" + candidateAudio.length + ").");
+          const hasRiff = candidateAudio.length >= 44 &&
+            candidateAudio.toString("ascii", 0, 4) === "RIFF" &&
+            candidateAudio.toString("ascii", 8, 12) === "WAVE";
+          const dataChunk = hasRiff ? candidateAudio.indexOf("data", 12, "ascii") : -1;
+          const pcmBytes = dataChunk >= 0 && dataChunk + 8 <= candidateAudio.length
+            ? candidateAudio.readUInt32LE(dataChunk + 4) : 0;
+          if (!hasRiff || pcmBytes < 2048 || candidateAudio.length < 2048) {
+            throw new Error("FFmpeg produced no usable PCM audio at chunk " + (chunkIndex + 1) +
+              " (offset=" + offset + "s, duration=" + chunkDuration + "s, bytes=" +
+              candidateAudio.length + ", pcmBytes=" + pcmBytes + "). FFmpeg: " +
+              String(ffmpegDetails || "").slice(-500));
           }
           audioBuffer = candidateAudio;
           break;
