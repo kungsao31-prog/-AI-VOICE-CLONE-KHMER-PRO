@@ -428,7 +428,8 @@ async function createOcrOverlay(videoPath, duration, width, height, job) {
       filters.push("drawbox=x=" + x + ":y=" + y + ":w=" + w + ":h=" + h + ":color=black@0.96:t=fill:enable='between(t," + item.start.toFixed(2) + "," + item.end.toFixed(2) + ")'");
     }
     const escapedAssPath = assPath.replace(/\\/g, "/").replace(/:/g, "\\:");
-    filters.push("ass='" + escapedAssPath + "'");
+    const fontDir = path.join(path.dirname(new URL(import.meta.url).pathname), "fonts").replace(/\\/g, "/").replace(/:/g, "\\:");
+    filters.push("ass='" + escapedAssPath + "':fontsdir='" + fontDir + "'");
     job.storyTitle = storyTitle || "";
     job.ocrCount = detections.length;
     job.ocrFont = "Noto Sans Khmer";
