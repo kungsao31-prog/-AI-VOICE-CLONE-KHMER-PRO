@@ -480,9 +480,12 @@ async function createOcrOverlay(videoPath, duration, width, height, job) {
     }
     for (let offset = 0; offset < frames.length; offset += 6) {
       const batch = frames.slice(offset, offset + 6);
-      const prompt = "Inspect these video frames in order. Timestamps in seconds: " + batch.map(f => f.time).join(", ") + ".\\n" +
-        "Detect visible non-Khmer on-screen text (Chinese, Thai, Vietnamese, Japanese, Korean, etc.). Ignore logos, watermarks, tiny unreadable text, and Khmer text. Do not invent text.\\n" +
-        "Return tight bounding boxes for the original text only, normalized from 0 to 1 relative to each full frame. We only need to completely cover the original writing; do not translate it and do not generate replacement text. Include a small margin around each text region. Return strict JSON only: {\\"frames\\":[{\\"time\\":0.4,\\"boxes\\":[{\\"x\\":0.1,\\"y\\":0.7,\\"width\\":0.8,\\"height\\":0.1,\\"sourceText\\":\\"visible words\\"}]}]}. Include a frame row for each supplied timestamp.";
+      const prompt = `Inspect these video frames in order. Timestamps in seconds: ${batch.map(f => f.time).join(", ")}.
+Detect visible non-Khmer on-screen text (Chinese, Thai, Vietnamese, Japanese, Korean, etc.). Ignore logos, watermarks, tiny unreadable text, and Khmer text. Do not invent text.
+Return tight bounding boxes for the original text only, normalized from 0 to 1 relative to each full frame. We only need to completely cover the original writing; do not translate it and do not generate replacement text. Include a small margin around each text region.
+Return strict JSON only in this exact shape:
+{"frames":[{"time":0.4,"boxes":[{"x":0.1,"y":0.7,"width":0.8,"height":0.1,"sourceText":"visible words"}]}]}
+Include a frame row for each supplied timestamp.`;
       const parts = [{ text: prompt }];
       for (const frame of batch) {
         parts.push({ text: "FRAME_TIME_SECONDS=" + frame.time });
