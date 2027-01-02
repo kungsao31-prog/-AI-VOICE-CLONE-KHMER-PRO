@@ -568,11 +568,26 @@ async function createOcrOverlay(videoPath, duration, width, height, job) {
       filters.push("drawbox=x=" + x + ":y=" + y + ":w=" + w + ":h=" + h + ":color=black@0.96:t=fill:enable='between(t," + item.start.toFixed(2) + "," + item.end.toFixed(2) + ")'");
     }
     const escapedAssPath = assPath.replace(/\\/g, "/").replace(/:/g, "\\:");
-    const fontDir = path.join(path.dirname(new URL(import.meta.url).pathname), "fonts").replace(/\\/g, "/").replace(/:/g, "\\:");
+    // Use a real system Khmer font directory. The old backend/fonts path did not
+    // exist in the repository, so libass could silently render Khmer as tofu boxes.
+    const fontCandidates = [
+      "/usr/share/fonts/truetype/noto",
+      "/usr/share/fonts/truetype/khmeros",
+      "/usr/local/share/fonts",
+      path.join(path.dirname(new URL(import.meta.url).pathname), "fonts")
+    ];
+    const fontDirPath = fontCandidates.find((dir) => {
+      if (!fs.existsSync(dir)) return false;
+      try {
+        return fs.readdirSync(dir).some((name) => /NotoSansKhmer|KhmerOS/i.test(name));
+      } catch { return false; }
+    }) || "/usr/share/fonts";
+    const fontDir = fontDirPath.replace(/\\/g, "/").replace(/:/g, "\\:");
     filters.push("ass='" + escapedAssPath + "':fontsdir='" + fontDir + "'");
     job.storyTitle = storyTitle || "";
     job.ocrCount = detections.length;
     job.ocrFont = "Noto Sans Khmer";
+    console.log("OCR Khmer font directory:", fontDirPath);
     return { assPath, filter: filters.join(",") };
   } catch (error) {
     safeUnlink(assPath);
