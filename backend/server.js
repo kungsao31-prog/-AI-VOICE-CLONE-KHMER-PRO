@@ -274,7 +274,7 @@ async function transcribeAndDiarizeAudioToKhmer(audioPath, sourceLanguage = "aut
 Transcribe only dialogue actually spoken in its ORIGINAL language. Timestamps are seconds relative to this audio chunk.
 Return one valid JSON object, with no markdown or extra text, using exactly this structure:
 {"segments":[{"start":0.0,"end":2.5,"speaker":"speaker_1","gender":"female","sourceText":"exact spoken words"}]}
-Every segment MUST have numeric start and end, a string speaker, gender male/female/unknown, and non-empty sourceText.
+Every segment MUST have numeric start and end, a string speaker, gender male or female based on the audible voice, and non-empty sourceText. Listen to the voice itself to identify whether each speaker sounds male or female; do not guess from the dialogue, names, or story. Use unknown only when the voice genuinely cannot be identified. Keep the same gender for the same speaker throughout this audio chunk.
 If there is no intelligible speech, return exactly {"segments":[]}. Never omit the segments array. Never invent dialogue. Split at speaker changes and sentence boundaries; exclude music and sound effects.` },
               { inlineData: { mimeType: "audio/wav", data: audioBuffer.toString("base64") } }
             ]
@@ -481,8 +481,8 @@ async function createOcrOverlay(videoPath, duration, width, height, job) {
     for (let offset = 0; offset < frames.length; offset += 6) {
       const batch = frames.slice(offset, offset + 6);
       const prompt = `Inspect these video frames in order. Timestamps in seconds: ${batch.map(f => f.time).join(", ")}.
-Detect visible non-Khmer on-screen text (Chinese, Thai, Vietnamese, Japanese, Korean, etc.). Ignore logos, watermarks, tiny unreadable text, and Khmer text. Do not invent text.
-Return tight bounding boxes for the original text only, normalized from 0 to 1 relative to each full frame. We only need to completely cover the original writing; do not translate it and do not generate replacement text. Include a small margin around each text region.
+Detect ALL visible non-Khmer writing (Chinese, Thai, Vietnamese, Japanese, Korean, etc.) that is readable. Ignore logos and watermarks only when they contain no readable writing. Do not invent text.
+Return bounding boxes for every readable original text region, normalized from 0 to 1 relative to each full frame. Include the full text plus a generous margin on every side so no original character remains visible. Do not translate it and do not generate replacement text. Every box must include x, y, width, height; sourceText is optional.
 Return strict JSON only in this exact shape:
 {"frames":[{"time":0.4,"boxes":[{"x":0.1,"y":0.7,"width":0.8,"height":0.1,"sourceText":"visible words"}]}]}
 Include a frame row for each supplied timestamp.`;
@@ -497,7 +497,6 @@ Include a frame row for each supplied timestamp.`;
         if (!Number.isFinite(time)) continue;
         const frameEnd = Math.min(duration, time + frameInterval + 0.5);
         for (const box of (Array.isArray(row.boxes) ? row.boxes : [])) {
-          if (!String(box.sourceText || "").trim()) continue;
           const x = Math.max(0, Math.min(0.98, Number(box.x) || 0));
           const y = Math.max(0, Math.min(0.98, Number(box.y) || 0));
           const w = Math.max(0.02, Math.min(1 - x, Number(box.width) || 0));
@@ -511,10 +510,10 @@ Include a frame row for each supplied timestamp.`;
     // Solid soft-white cover fully hides the original text; no replacement glyphs are rendered.
     const filters = [];
     for (const item of detections) {
-      const x = Math.max(0, item.x - 7);
-      const y = Math.max(0, item.y - 5);
-      const w = Math.max(2, Math.min(width - x, item.w + 14));
-      const h = Math.max(2, Math.min(height - y, item.h + 10));
+      const x = Math.max(0, item.x - 18);
+      const y = Math.max(0, item.y - 14);
+      const w = Math.max(2, Math.min(width - x, item.w + 36));
+      const h = Math.max(2, Math.min(height - y, item.h + 28));
       filters.push("drawbox=x=" + x + ":y=" + y + ":w=" + w + ":h=" + h +
         ":color=white@1.0:t=fill:enable='between(t," + item.start.toFixed(2) + "," + item.end.toFixed(2) + ")'");
     }
@@ -607,7 +606,7 @@ async function processVideoJob(jobId, inputVideoPath) {
         const i = nextTtsIndex++;
         if (i >= speakerSegments.length) return;
         const segment = speakerSegments[i];
-        const gender = segment.gender === "unknown" ? (job.voiceType === "male" ? "male" : "female") : segment.gender;
+        const gender = segment.gender === "male" || segment.gender === "female" ? segment.gender : "female";
         const audioBuffer = await synthesizeKhmerSpeech(segment.text, job.useHumanVoice ? job.voiceId : null, gender);
         const segmentPath = path.join(OUTPUT_DIR, jobId + "-segment-" + i + ".mp3");
         await fs.promises.writeFile(segmentPath, audioBuffer);
