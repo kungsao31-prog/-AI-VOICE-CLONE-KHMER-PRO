@@ -412,12 +412,18 @@ function addCompletedResult(result, index) {
   const row = document.createElement("div");
   row.className = "batch-result-row";
   const label = document.createElement("span");
-  label.textContent = "✓ " + (index + 1) + ". " + result.file.name;
+  label.textContent = "✓ " + (index + 1) + ". " + result.file.name + " · បានបកប្រែរួច";
+  const player = document.createElement("video");
+  player.controls = true;
+  player.playsInline = true;
+  player.preload = "metadata";
+  player.src = result.backend + "/api/jobs/" + encodeURIComponent(result.jobId) + "/stream";
+  player.className = "batch-result-player";
   const link = document.createElement("a");
   link.href = result.backend + (result.job.downloadUrl || ("/api/jobs/" + encodeURIComponent(result.jobId) + "/download"));
-  link.download = result.file.name.replace(/\.[^.]+$/, "") + "-khmer.mp4";
+  link.download = result.file.name.replace(/\\.[^.]+$/, "") + "-khmer.mp4";
   link.textContent = "ទាញយក MP4 ↓";
-  row.append(label, link);
+  row.append(label, player, link);
   list.append(row);
 }
 startButton.addEventListener("click", async () => {
@@ -473,23 +479,48 @@ startButton.addEventListener("click", async () => {
       replaceOriginalAudio: document.querySelector("#replace-audio").checked
     };
     let completed = 0;
+    const failed = [];
     for (let i = 0; i < queue.length; i++) {
-      resultMessage.textContent = "ចាប់ផ្តើមវីដេអូ " + (i + 1) + "/" + total + " · " + queue[i].name;
-      const result = await uploadOneVideo(backend, queue[i], settings, i, total, voiceIdForJob);
-      completed++;
-      addCompletedResult(result, i);
-      if (i === 0) {
+      const currentFile = queue[i];
+      resultMessage.textContent = "ចាប់ផ្តើមវីដេអូ " + (i + 1) + "/" + total + " · " + currentFile.name;
+      try {
+        const result = await uploadOneVideo(backend, currentFile, settings, i, total, voiceIdForJob);
+        completed++;
+        addCompletedResult(result, i);
+        const finishedIndex = selectedFiles.findIndex(file => file.name === currentFile.name && file.size === currentFile.size && file.lastModified === currentFile.lastModified);
+        if (finishedIndex >= 0) selectedFiles.splice(finishedIndex, 1);
+        renderSelectedFiles();
+        if (selectedFiles.length) showFirstPreview();
+        else {
+          videoPreview.pause();
+          videoPreview.classList.add("hidden");
+          videoEmpty.classList.remove("hidden");
+          fileLabel.textContent = "បានបកប្រែវីដេអូទាំងអស់រួចរាល់";
+          fileMeta.textContent = "មិនមានវីដេអូរង់ចាំទៀតទេ។";
+          downloadOriginal.removeAttribute("href");
+        }
         const streamUrl = backend + "/api/jobs/" + encodeURIComponent(result.jobId) + "/stream";
         outputPreview.src = streamUrl;
         outputPreview.load();
         downloadOutput.href = backend + (result.job.downloadUrl || ("/api/jobs/" + encodeURIComponent(result.jobId) + "/download"));
         outputWrap.classList.remove("hidden");
         if (result.job.translatedText) translatedTextEl.textContent = "អត្ថបទបកប្រែខ្មែរ៖ " + result.job.translatedText;
+      } catch (error) {
+        failed.push(currentFile);
+        const failedRow = document.createElement("div");
+        failedRow.className = "batch-result-row batch-result-failed";
+        failedRow.textContent = "⚠ " + currentFile.name + " · " + (error.message || "បរាជ័យ");
+        document.querySelector("#batch-results").append(failedRow);
       }
-      setProgress((completed / total) * 100, "បានបញ្ចប់ " + completed + "/" + total + " វីដេអូ");
+      setProgress(((i + 1) / total) * 100, "ដំណើរការវីដេអូ " + (i + 1) + "/" + total + " · បានជោគជ័យ " + completed);
     }
-    resultMessage.textContent = "ជោគជ័យ! បានបញ្ចប់វីដេអូទាំង " + completed + "។";
-    setProgress(100, "រួចរាល់ទាំងអស់!");
+    if (failed.length) {
+      resultMessage.textContent = "បានបញ្ចប់ " + completed + "/" + total + " វីដេអូ។ " + failed.length + " វីដេអូបរាជ័យនៅក្នុងបញ្ជីរង់ចាំ ដើម្បីសាកល្បងម្ដងទៀត។";
+      setProgress((completed / total) * 100, "បានបញ្ចប់ " + completed + " · បរាជ័យ " + failed.length);
+    } else {
+      resultMessage.textContent = "ជោគជ័យ! បានបញ្ចប់វីដេអូទាំង " + completed + "។";
+      setProgress(100, "រួចរាល់ទាំងអស់!");
+    }
   } catch (error) {
     showError(error.message || "មានបញ្ហាក្នុងការដំណើរការវីដេអូ។");
     resultMessage.textContent = "ដំណើរការបាន " + document.querySelectorAll("#batch-results .batch-result-row").length + "/" + total + " វីដេអូ។ អ្នកអាចទាញយកលទ្ធផលដែលបានបញ្ចប់រួច។";
