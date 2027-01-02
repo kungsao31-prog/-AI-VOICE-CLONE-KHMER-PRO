@@ -122,7 +122,8 @@ function runFfmpeg(args, timeoutMs = 120000, onProgress = null) {
       const lines = stdoutBuffer.split(/\\r?\\n/);
       stdoutBuffer = lines.pop() || "";
       for (const line of lines) {
-        const match = line.match(/^out_time_ms=(\\d+)/);
+        // FFmpeg versions may emit out_time_us or legacy out_time_ms; both are microseconds.
+        const match = line.match(/^out_time_(?:us|ms)=(\\d+)/);
         if (match) onProgress(Number(match[1]));
       }
     });
@@ -615,6 +616,7 @@ async function processVideoJob(jobId, inputVideoPath) {
     job.status = "rendering_mp4";
     job.progress = 85;
     job.message = "កំពុងផលិតវីដេអូ MP4...";
+    console.log("Starting MP4 render for job " + jobId + " (duration=" + (sourceDuration || "unknown") + "s, OCR=" + Boolean(ocrOverlay) + ")");
 
     if (job.replaceOriginalAudio) {
       const renderArgs = [
@@ -633,10 +635,12 @@ async function processVideoJob(jobId, inputVideoPath) {
       ];
       if (sourceDuration) renderArgs.push("-t", sourceDuration);
       renderArgs.push("-progress", "pipe:1", "-nostats", outputVideoPath);
-      await runFfmpeg(renderArgs, 10 * 60 * 1000, (outTimeUs) => {
+      await runFfmpeg(renderArgs, 30 * 60 * 1000, (outTimeUs) => {
         const durationUs = Math.max(1, (Number(sourceDuration) || 1) * 1000000);
-        job.progress = Math.min(99, 85 + Math.floor((outTimeUs / durationUs) * 14));
+        const renderPercent = Math.max(0, Math.min(1, outTimeUs / durationUs));
+        job.progress = Math.min(99, 85 + Math.floor(renderPercent * 14));
         job.message = "កំពុងផលិត MP4... " + job.progress + "%";
+        if (job.progress % 2 === 1) console.log("MP4 render progress " + job.progress + "% for job " + jobId);
       });
     } else {
       const renderArgs = [
@@ -660,10 +664,12 @@ async function processVideoJob(jobId, inputVideoPath) {
       ];
       if (sourceDuration) renderArgs.push("-t", sourceDuration);
       renderArgs.push("-progress", "pipe:1", "-nostats", outputVideoPath);
-      await runFfmpeg(renderArgs, 10 * 60 * 1000, (outTimeUs) => {
+      await runFfmpeg(renderArgs, 30 * 60 * 1000, (outTimeUs) => {
         const durationUs = Math.max(1, (Number(sourceDuration) || 1) * 1000000);
-        job.progress = Math.min(99, 85 + Math.floor((outTimeUs / durationUs) * 14));
+        const renderPercent = Math.max(0, Math.min(1, outTimeUs / durationUs));
+        job.progress = Math.min(99, 85 + Math.floor(renderPercent * 14));
         job.message = "កំពុងផលិត MP4... " + job.progress + "%";
+        if (job.progress % 2 === 1) console.log("MP4 render progress " + job.progress + "% for job " + jobId);
       });
     }
 
