@@ -395,16 +395,9 @@ async function synthesizeKhmerSpeech(text, voiceId, voiceType = "female") {
   if (!cleanText || !isValidKhmerText(cleanText)) {
     throw new Error("អត្ថបទសម្រាប់បង្កើតសំឡេងមិនមែនជាភាសាខ្មែរត្រឹមត្រូវទេ។");
   }
-  // Prefer an explicitly selected/authorized voice. Otherwise select a matching male/female voice from the connected ElevenLabs account.
-  let selectedVoiceId = String(voiceId || "").trim();
-  if (!selectedVoiceId && process.env.ELEVENLABS_API_KEY) {
-    try {
-      selectedVoiceId = await chooseAccountVoiceId(voiceType);
-    } catch (error) {
-      console.warn("Automatic ElevenLabs voice selection unavailable; using fallback TTS:", error.message);
-      selectedVoiceId = DEFAULT_VOICE_ID;
-    }
-  }
+  // AI dubbing uses Microsoft Khmer Neural TTS by default.
+  // ElevenLabs is used only when an explicitly consented Human Voice Clone ID is supplied.
+  const selectedVoiceId = String(voiceId || "").trim();
   if (selectedVoiceId && process.env.ELEVENLABS_API_KEY) {
     const response = await fetch("https://api.elevenlabs.io/v1/text-to-speech/" + encodeURIComponent(selectedVoiceId) + "?output_format=mp3_44100_128", {
       method: "POST",
@@ -468,132 +461,67 @@ function escapeAssText(value) {
 
 async function createOcrOverlay(videoPath, duration, width, height, job) {
   const frameDir = path.join(OUTPUT_DIR, crypto.randomUUID() + "-ocr-frames");
-  const assPath = path.join(OUTPUT_DIR, crypto.randomUUID() + "-khmer-ocr.ass");
   fs.mkdirSync(frameDir, { recursive: true });
-  const frameInterval = Math.max(2.5, duration / 18);
+  const frameInterval = Math.max(1.5, duration / 24);
   const sampleTimes = [];
-  for (let time = 0.6; time < duration && sampleTimes.length < 18; time += frameInterval) {
+  for (let time = 0.4; time < duration && sampleTimes.length < 24; time += frameInterval) {
     sampleTimes.push(Number(time.toFixed(2)));
   }
   if (!sampleTimes.length) sampleTimes.push(0);
   const detections = [];
-  let storyTitle = "";
-
   try {
     const frames = [];
     for (let i = 0; i < sampleTimes.length; i++) {
       const framePath = path.join(frameDir, "frame-" + i + ".jpg");
-      await runFfmpeg([
-        "-y", "-hide_banner", "-ss", String(sampleTimes[i]), "-i", videoPath,
-        "-frames:v", "1", "-vf", "scale=768:-2", "-q:v", "4", framePath
-      ], 45000);
+      await runFfmpeg(["-y", "-hide_banner", "-ss", String(sampleTimes[i]), "-i", videoPath,
+        "-frames:v", "1", "-vf", "scale=768:-2", "-q:v", "4", framePath], 45000);
       const bytes = await fs.promises.readFile(framePath);
       if (bytes.length) frames.push({ time: sampleTimes[i], data: bytes.toString("base64") });
     }
-
     for (let offset = 0; offset < frames.length; offset += 6) {
       const batch = frames.slice(offset, offset + 6);
-      const prompt = "Analyze the attached video frames in their supplied order. The frame timestamps in seconds are: " + batch.map(f => f.time).join(", ") + ".\n" +
-        "Find visible on-screen text that should be translated into Khmer (especially Chinese, Thai, Vietnamese, Japanese, Korean or other non-Khmer text). Ignore logos, watermarks, tiny unreadable text, and text already in Khmer. Do not invent text.\n" +
-        "For each detected text region, estimate its bounding rectangle in normalized coordinates from 0 to 1 relative to the full image: x, y, width, height. Give a faithful natural Khmer translation. Return strict JSON only:\n" +
-        "{\"title\":\"short engaging Khmer story title, or empty if the scene gives no clear story\",\"frames\":[{\"time\":0.6,\"boxes\":[{\"x\":0.1,\"y\":0.7,\"width\":0.8,\"height\":0.1,\"sourceText\":\"visible words\",\"khmerText\":\"អត្ថបទខ្មែរ\"}]}]}\n" +
-        "Rules: include a frame entry for every supplied timestamp; coordinates must tightly cover the source text; do not cover faces or unrelated objects; keep translations concise enough to fit the same region; no explanations.";
+      const prompt = "Inspect these video frames in order. Timestamps in seconds: " + batch.map(f => f.time).join(", ") + ".\\n" +
+        "Detect visible non-Khmer on-screen text (Chinese, Thai, Vietnamese, Japanese, Korean, etc.). Ignore logos, watermarks, tiny unreadable text, and Khmer text. Do not invent text.\\n" +
+        "Return tight bounding boxes for the original text only, normalized from 0 to 1 relative to each full frame. We only need to completely cover the original writing; do not translate it and do not generate replacement text. Include a small margin around each text region. Return strict JSON only: {\\"frames\\":[{\\"time\\":0.4,\\"boxes\\":[{\\"x\\":0.1,\\"y\\":0.7,\\"width\\":0.8,\\"height\\":0.1,\\"sourceText\\":\\"visible words\\"}]}]}. Include a frame row for each supplied timestamp.";
       const parts = [{ text: prompt }];
       for (const frame of batch) {
         parts.push({ text: "FRAME_TIME_SECONDS=" + frame.time });
         parts.push({ inlineData: { mimeType: "image/jpeg", data: frame.data } });
       }
-      const result = await callGeminiJson([{ parts }], "video OCR frames " + (Math.floor(offset / 6) + 1));
-      if (!storyTitle && isValidKhmerText(result.title)) storyTitle = String(result.title).trim().slice(0, 100);
-      const rows = Array.isArray(result.frames) ? result.frames : [];
-      for (const row of rows) {
+      const result = await callGeminiJson([{ parts }], "OCR source text cover " + (Math.floor(offset / 6) + 1));
+      for (const row of (Array.isArray(result.frames) ? result.frames : [])) {
         const time = Number(row.time);
         if (!Number.isFinite(time)) continue;
-        const frameEnd = Math.min(duration, time + frameInterval);
+        const frameEnd = Math.min(duration, time + frameInterval + 0.5);
         for (const box of (Array.isArray(row.boxes) ? row.boxes : [])) {
-          const sourceText = String(box.sourceText || "").trim();
-          const khmerText = String(box.khmerText || "").trim();
-          if (!sourceText || !isValidKhmerText(khmerText)) continue;
+          if (!String(box.sourceText || "").trim()) continue;
           const x = Math.max(0, Math.min(0.98, Number(box.x) || 0));
           const y = Math.max(0, Math.min(0.98, Number(box.y) || 0));
           const w = Math.max(0.02, Math.min(1 - x, Number(box.width) || 0));
           const h = Math.max(0.02, Math.min(1 - y, Number(box.height) || 0));
-          detections.push({
-            start: Math.max(0, time - 0.15),
-            end: Math.max(time + 0.4, frameEnd),
-            x: Math.round(x * width),
-            y: Math.round(y * height),
-            w: Math.round(w * width),
-            h: Math.round(h * height),
-            text: khmerText.slice(0, 180)
-          });
+          detections.push({ start: Math.max(0, time - 0.25), end: Math.max(time + 0.5, frameEnd),
+            x: Math.round(x * width), y: Math.round(y * height),
+            w: Math.round(w * width), h: Math.round(h * height) });
         }
       }
     }
-
-    const titleFont = Math.max(28, Math.round(height * 0.045));
-    const bodyFont = Math.max(22, Math.round(height * 0.032));
-    const lines = [
-      "[Script Info]", "ScriptType: v4.00+", "PlayResX: " + width, "PlayResY: " + height, "WrapStyle: 2", "",
-      "[V4+ Styles]",
-      "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
-      "Style: Default,Noto Sans Khmer," + bodyFont + ",&H00FFFFFF,&H000000FF,&H00000000,&HCC000000,-1,0,0,0,100,100,0,0,1,2,1,5,8,8,4,1",
-      "Style: StoryTitle,Noto Sans Khmer," + titleFont + ",&H00FFFFFF,&H000000FF,&H00000000,&HAA000000,-1,0,0,0,100,100,0,0,1,3,1,8,24,24," + Math.round(height * 0.055) + ",1",
-      "", "[Events]", "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text"
-    ];
-    const assTime = seconds => {
-      const s = Math.max(0, seconds);
-      const h = Math.floor(s / 3600);
-      const m = Math.floor((s % 3600) / 60);
-      return h + ":" + String(m).padStart(2, "0") + ":" + (s % 60).toFixed(2).padStart(5, "0");
-    };
-    if (storyTitle) {
-      lines.push("Dialogue: 2," + assTime(0) + "," + assTime(duration) + ",StoryTitle,,0,0,0,," + escapeAssText(storyTitle));
-    }
-    for (const item of detections) {
-      const cx = Math.max(0, Math.min(width, item.x + item.w / 2));
-      const cy = Math.max(0, Math.min(height, item.y + item.h / 2));
-      lines.push("Dialogue: 1," + assTime(item.start) + "," + assTime(item.end) + ",Default,,0,0,0,,{\\an5\\pos(" + Math.round(cx) + "," + Math.round(cy) + ")}" + escapeAssText(item.text));
-    }
-    await fs.promises.writeFile(assPath, lines.join("\n"), "utf8");
-
+    // Solid soft-white cover fully hides the original text; no replacement glyphs are rendered.
     const filters = [];
     for (const item of detections) {
-      const x = Math.max(0, item.x - 3);
-      const y = Math.max(0, item.y - 3);
-      const w = Math.max(2, Math.min(width - x, item.w + 6));
-      const h = Math.max(2, Math.min(height - y, item.h + 6));
-      filters.push("drawbox=x=" + x + ":y=" + y + ":w=" + w + ":h=" + h + ":color=black@0.96:t=fill:enable='between(t," + item.start.toFixed(2) + "," + item.end.toFixed(2) + ")'");
+      const x = Math.max(0, item.x - 7);
+      const y = Math.max(0, item.y - 5);
+      const w = Math.max(2, Math.min(width - x, item.w + 14));
+      const h = Math.max(2, Math.min(height - y, item.h + 10));
+      filters.push("drawbox=x=" + x + ":y=" + y + ":w=" + w + ":h=" + h +
+        ":color=white@1.0:t=fill:enable='between(t," + item.start.toFixed(2) + "," + item.end.toFixed(2) + ")'");
     }
-    const escapedAssPath = assPath.replace(/\\/g, "/").replace(/:/g, "\\:");
-    // Use a real system Khmer font directory. The old backend/fonts path did not
-    // exist in the repository, so libass could silently render Khmer as tofu boxes.
-    const fontCandidates = [
-      "/usr/share/fonts/truetype/noto",
-      "/usr/share/fonts/truetype/khmeros",
-      "/usr/local/share/fonts",
-      path.join(path.dirname(new URL(import.meta.url).pathname), "fonts")
-    ];
-    const fontDirPath = fontCandidates.find((dir) => {
-      if (!fs.existsSync(dir)) return false;
-      try {
-        return fs.readdirSync(dir).some((name) => /NotoSansKhmer|KhmerOS/i.test(name));
-      } catch { return false; }
-    }) || "/usr/share/fonts";
-    const fontDir = fontDirPath.replace(/\\/g, "/").replace(/:/g, "\\:");
-    filters.push("ass='" + escapedAssPath + "':fontsdir='" + fontDir + "'");
-    job.storyTitle = storyTitle || "";
+    job.storyTitle = "";
     job.ocrCount = detections.length;
-    job.ocrFont = "Noto Sans Khmer";
-    console.log("OCR Khmer font directory:", fontDirPath);
-    return { assPath, filter: filters.join(",") };
-  } catch (error) {
-    safeUnlink(assPath);
-    throw error;
+    job.ocrMode = "opaque-white-source-text-cover";
+    console.log("OCR white source-text cover regions:", detections.length);
+    return { assPath: null, filter: filters.length ? filters.join(",") : "null" };
   } finally {
-    for (const name of await fs.promises.readdir(frameDir).catch(() => [])) {
-      safeUnlink(path.join(frameDir, name));
-    }
+    for (const name of await fs.promises.readdir(frameDir).catch(() => [])) safeUnlink(path.join(frameDir, name));
     fs.rmdir(frameDir, () => {});
   }
 }
