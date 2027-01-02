@@ -323,6 +323,127 @@ async function getAudioDurationSeconds(audioPath) {
   throw new Error("មិនអាចអានរយៈពេលសំឡេង TTS បានទេ។ ឯកសារសំឡេងអាចខូច ឬមិនពេញលេញ។");
 }
 
+
+function escapeAssText(value) {
+  return String(value || "").replace(/\\/g, "／").replace(/[{}\r\n]/g, " ").replace(/\s+/g, " ").trim();
+}
+
+async function createOcrOverlay(videoPath, duration, width, height, job) {
+  const frameDir = path.join(OUTPUT_DIR, crypto.randomUUID() + "-ocr-frames");
+  const assPath = path.join(OUTPUT_DIR, crypto.randomUUID() + "-khmer-ocr.ass");
+  fs.mkdirSync(frameDir, { recursive: true });
+  const frameInterval = Math.max(2.5, duration / 18);
+  const sampleTimes = [];
+  for (let time = 0.6; time < duration && sampleTimes.length < 18; time += frameInterval) {
+    sampleTimes.push(Number(time.toFixed(2)));
+  }
+  if (!sampleTimes.length) sampleTimes.push(0);
+  const detections = [];
+  let storyTitle = "";
+
+  try {
+    const frames = [];
+    for (let i = 0; i < sampleTimes.length; i++) {
+      const framePath = path.join(frameDir, "frame-" + i + ".jpg");
+      await runFfmpeg([
+        "-y", "-hide_banner", "-ss", String(sampleTimes[i]), "-i", videoPath,
+        "-frames:v", "1", "-vf", "scale=768:-2", "-q:v", "4", framePath
+      ], 45000);
+      const bytes = await fs.promises.readFile(framePath);
+      if (bytes.length) frames.push({ time: sampleTimes[i], data: bytes.toString("base64") });
+    }
+
+    for (let offset = 0; offset < frames.length; offset += 6) {
+      const batch = frames.slice(offset, offset + 6);
+      const prompt = "Analyze the attached video frames in their supplied order. The frame timestamps in seconds are: " + batch.map(f => f.time).join(", ") + ".\n" +
+        "Find visible on-screen text that should be translated into Khmer (especially Chinese, Thai, Vietnamese, Japanese, Korean or other non-Khmer text). Ignore logos, watermarks, tiny unreadable text, and text already in Khmer. Do not invent text.\n" +
+        "For each detected text region, estimate its bounding rectangle in normalized coordinates from 0 to 1 relative to the full image: x, y, width, height. Give a faithful natural Khmer translation. Return strict JSON only:\n" +
+        "{\"title\":\"short engaging Khmer story title, or empty if the scene gives no clear story\",\"frames\":[{\"time\":0.6,\"boxes\":[{\"x\":0.1,\"y\":0.7,\"width\":0.8,\"height\":0.1,\"sourceText\":\"visible words\",\"khmerText\":\"អត្ថបទខ្មែរ\"}]}]}\n" +
+        "Rules: include a frame entry for every supplied timestamp; coordinates must tightly cover the source text; do not cover faces or unrelated objects; keep translations concise enough to fit the same region; no explanations.";
+      const parts = [{ text: prompt }];
+      for (const frame of batch) {
+        parts.push({ text: "FRAME_TIME_SECONDS=" + frame.time });
+        parts.push({ inlineData: { mimeType: "image/jpeg", data: frame.data } });
+      }
+      const result = await callGeminiJson([{ parts }], "video OCR frames " + (Math.floor(offset / 6) + 1));
+      if (!storyTitle && isValidKhmerText(result.title)) storyTitle = String(result.title).trim().slice(0, 100);
+      const rows = Array.isArray(result.frames) ? result.frames : [];
+      for (const row of rows) {
+        const time = Number(row.time);
+        if (!Number.isFinite(time)) continue;
+        const frameEnd = Math.min(duration, time + frameInterval);
+        for (const box of (Array.isArray(row.boxes) ? row.boxes : [])) {
+          const sourceText = String(box.sourceText || "").trim();
+          const khmerText = String(box.khmerText || "").trim();
+          if (!sourceText || !isValidKhmerText(khmerText)) continue;
+          const x = Math.max(0, Math.min(0.98, Number(box.x) || 0));
+          const y = Math.max(0, Math.min(0.98, Number(box.y) || 0));
+          const w = Math.max(0.02, Math.min(1 - x, Number(box.width) || 0));
+          const h = Math.max(0.02, Math.min(1 - y, Number(box.height) || 0));
+          detections.push({
+            start: Math.max(0, time - 0.15),
+            end: Math.max(time + 0.4, frameEnd),
+            x: Math.round(x * width),
+            y: Math.round(y * height),
+            w: Math.round(w * width),
+            h: Math.round(h * height),
+            text: khmerText.slice(0, 180)
+          });
+        }
+      }
+    }
+
+    const titleFont = Math.max(28, Math.round(height * 0.045));
+    const bodyFont = Math.max(22, Math.round(height * 0.032));
+    const lines = [
+      "[Script Info]", "ScriptType: v4.00+", "PlayResX: " + width, "PlayResY: " + height, "WrapStyle: 2", "",
+      "[V4+ Styles]",
+      "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
+      "Style: Default,Noto Sans Khmer," + bodyFont + ",&H00FFFFFF,&H000000FF,&H00000000,&HCC000000,-1,0,0,0,100,100,0,0,3,1,0,5,8,8,4,1",
+      "Style: StoryTitle,Noto Sans Khmer," + titleFont + ",&H00FFFFFF,&H000000FF,&H00000000,&HAA000000,-1,0,0,0,100,100,0,0,3,2,0,8,24,24," + Math.round(height * 0.055) + ",1",
+      "", "[Events]", "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text"
+    ];
+    const assTime = seconds => {
+      const s = Math.max(0, seconds);
+      const h = Math.floor(s / 3600);
+      const m = Math.floor((s % 3600) / 60);
+      return h + ":" + String(m).padStart(2, "0") + ":" + (s % 60).toFixed(2).padStart(5, "0");
+    };
+    if (storyTitle) {
+      lines.push("Dialogue: 2," + assTime(0) + "," + assTime(duration) + ",StoryTitle,,0,0,0,," + escapeAssText(storyTitle));
+    }
+    for (const item of detections) {
+      const cx = Math.max(0, Math.min(width, item.x + item.w / 2));
+      const cy = Math.max(0, Math.min(height, item.y + item.h / 2));
+      lines.push("Dialogue: 1," + assTime(item.start) + "," + assTime(item.end) + ",Default,,0,0,0,,{\\an5\\pos(" + Math.round(cx) + "," + Math.round(cy) + ")}" + escapeAssText(item.text));
+    }
+    await fs.promises.writeFile(assPath, lines.join("\n"), "utf8");
+
+    const filters = [];
+    for (const item of detections) {
+      const x = Math.max(0, item.x - 3);
+      const y = Math.max(0, item.y - 3);
+      const w = Math.max(2, Math.min(width - x, item.w + 6));
+      const h = Math.max(2, Math.min(height - y, item.h + 6));
+      filters.push("drawbox=x=" + x + ":y=" + y + ":w=" + w + ":h=" + h + ":color=black@0.96:t=fill:enable='between(t," + item.start.toFixed(2) + "," + item.end.toFixed(2) + ")'");
+    }
+    const escapedAssPath = assPath.replace(/\\/g, "/").replace(/:/g, "\\:");
+    filters.push("ass='" + escapedAssPath + "'");
+    job.storyTitle = storyTitle || "";
+    job.ocrCount = detections.length;
+    job.ocrFont = "Noto Sans Khmer";
+    return { assPath, filter: filters.join(",") };
+  } catch (error) {
+    safeUnlink(assPath);
+    throw error;
+  } finally {
+    for (const name of await fs.promises.readdir(frameDir).catch(() => [])) {
+      safeUnlink(path.join(frameDir, name));
+    }
+    fs.rmdir(frameDir, () => {});
+  }
+}
+
 async function processVideoJob(jobId, inputVideoPath) {
   const job = jobs.get(jobId);
   if (!job) return;
@@ -332,6 +453,7 @@ async function processVideoJob(jobId, inputVideoPath) {
   const outputVideoPath = path.join(OUTPUT_DIR, `${jobId}-dubbed.mp4`);
 
   let segmentAudioPaths = [];
+  let ocrOverlay = null;
   try {
     // 1. ដកសំឡេងចេញពីវីដេអូដើម
     job.status = "extracting_audio";
@@ -368,6 +490,17 @@ async function processVideoJob(jobId, inputVideoPath) {
     job.translatedText = speakerSegments.map(s => s.text).join(" ");
     job.speakerCount = new Set(speakerSegments.map(s => s.speaker)).size;
     job.segmentCount = speakerSegments.length;
+
+    // 2b. Detect visible writing in sampled frames, translate it, and prepare timed cover/text overlays.
+    if (job.translateOnScreenText) {
+      const videoSize = sourceProbe.match(/Video:.*?(\d{2,5})x(\d{2,5})/s);
+      if (!videoSize) throw new Error("មិនអាចអានទំហំរូបភាពវីដេអូសម្រាប់ OCR បានទេ។");
+      job.status = "ocr_translating";
+      job.progress = 40;
+      job.message = "កំពុងស្គាល់អក្សរលើវីដេអូ បកប្រែជាខ្មែរ និងរៀបចំបិទអក្សរដើម...";
+      ocrOverlay = await createOcrOverlay(inputVideoPath, Number(sourceDuration) || 0, Number(videoSize[1]), Number(videoSize[2]), job);
+      job.message = "បានស្គាល់អក្សរលើវីដេអូ " + (job.ocrCount || 0) + " កន្លែង" + (job.storyTitle ? " · បានបង្កើតចំណងជើងខ្មែរ" : "") + "។";
+    }
 
     // 3. បង្កើតសំឡេងខ្មែរដាច់ដោយឡែកសម្រាប់អ្នកនិយាយនីមួយៗ
     job.status = "generating_speech";
@@ -414,7 +547,9 @@ async function processVideoJob(jobId, inputVideoPath) {
         "-i", dubbedAudioPath,
         "-map", "0:v:0",
         "-map", "1:a:0",
-        "-c:v", "copy",
+        ...(ocrOverlay
+          ? ["-vf", ocrOverlay.filter, "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-pix_fmt", "yuv420p"]
+          : ["-c:v", "copy"]),
         "-c:a", "aac",
         "-b:a", "128k",
         "-af", "apad",
@@ -436,7 +571,9 @@ async function processVideoJob(jobId, inputVideoPath) {
               "-map", "[aout]",
             ]
           : ["-map", "0:v:0", "-map", "1:a:0"]),
-        "-c:v", "copy",
+        ...(ocrOverlay
+          ? ["-vf", ocrOverlay.filter, "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-pix_fmt", "yuv420p"]
+          : ["-c:v", "copy"]),
         "-c:a", "aac",
         "-b:a", "128k",
         "-movflags", "+faststart",
@@ -466,6 +603,7 @@ async function processVideoJob(jobId, inputVideoPath) {
     safeUnlink(extractedAudioPath);
     safeUnlink(dubbedAudioPath);
     for (const segmentPath of segmentAudioPaths) safeUnlink(segmentPath);
+    if (ocrOverlay?.assPath) safeUnlink(ocrOverlay.assPath);
   }
 }
 
